@@ -1,12 +1,16 @@
 package com.foodlink.inventory_service.controller;
 
 import com.foodlink.inventory_service.entity.Inventory;
+import com.foodlink.inventory_service.entity.StockStatus;
 import com.foodlink.inventory_service.service.InventoryService;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/inventory")
@@ -16,37 +20,88 @@ public class InventoryController {
     private InventoryService inventoryService;
 
     @GetMapping
-    public List<Inventory> getAllInventory() {
-        return inventoryService.getAllInventory();
+    public ResponseEntity<List<Inventory>> getAllInventory() {
+        return ResponseEntity.ok(inventoryService.getAllInventory());
     }
 
     @GetMapping("/{id}")
-    public Inventory getInventory(@PathVariable Long id) {
-        return inventoryService.getInventoryById(id)
-                .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build()).getBody();
-    }
-
-    @PostMapping("/{id}")
     public ResponseEntity<Inventory> getInventoryById(@PathVariable Long id) {
         return inventoryService.getInventoryById(id)
                 .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
     }
 
+    @GetMapping("/status/{status}")
+    public ResponseEntity<List<Inventory>> getByStatus(@PathVariable StockStatus status) {
+        return ResponseEntity.ok(inventoryService.getInventoryByStatus(status));
+    }
+
+    @GetMapping("/food-item/{foodItemId}")
+    public ResponseEntity<List<Inventory>> getByFoodItem(@PathVariable Long foodItemId) {
+        return ResponseEntity.ok(inventoryService.getInventoryByFoodItem(foodItemId));
+    }
+
+    @GetMapping("/low-stock")
+    public ResponseEntity<List<Inventory>> getLowStockItems() {
+        return ResponseEntity.ok(inventoryService.getLowStockItems());
+    }
+
+    @GetMapping("/expired")
+    public ResponseEntity<List<Inventory>> getExpiredItems() {
+        return ResponseEntity.ok(inventoryService.getExpiredItems());
+    }
+
+    @GetMapping("/expiring-soon")
+    public ResponseEntity<List<Inventory>> getExpiringSoon(@RequestParam(defaultValue = "30") int days) {
+        return ResponseEntity.ok(inventoryService.getItemsExpiringWithinDays(days));
+    }
+
+    @GetMapping("/food-item/{foodItemId}/total-available")
+    public ResponseEntity<Map<String, Object>> getTotalAvailable(@PathVariable Long foodItemId) {
+        Double total = inventoryService.getTotalAvailableQuantity(foodItemId);
+        return ResponseEntity.ok(Map.of("foodItemId", foodItemId, "totalAvailableQuantity", total));
+    }
+
     @PostMapping
-    public ResponseEntity<Inventory> updateInventoryById( @RequestBody Inventory inventory) {
-        Inventory saved =inventoryService.createInventory(inventory);
-        return ResponseEntity.ok(saved);
+    public ResponseEntity<Inventory> createInventory(@Valid @RequestBody Inventory inventory) {
+        Inventory saved = inventoryService.createInventory(inventory);
+        return ResponseEntity.status(HttpStatus.CREATED).body(saved);
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<Inventory> updateInventoryById(@PathVariable Long id, @RequestBody Inventory inventory) {
-        Inventory updated=inventoryService.updateInventory(id, inventory);
-        if(updated==null){
+    public ResponseEntity<Inventory> updateInventory(@PathVariable Long id, @Valid @RequestBody Inventory inventory) {
+        Inventory updated = inventoryService.updateInventory(id, inventory);
+        if (updated == null) {
             return ResponseEntity.notFound().build();
         }
         return ResponseEntity.ok(updated);
+    }
+
+    @PatchMapping("/{id}/adjust")
+    public ResponseEntity<Inventory> adjustStock(@PathVariable Long id, @RequestParam Double adjustment) {
+        Inventory adjusted = inventoryService.adjustStock(id, adjustment);
+        if (adjusted == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok(adjusted);
+    }
+
+    @PatchMapping("/{id}/quarantine")
+    public ResponseEntity<Inventory> quarantineStock(@PathVariable Long id) {
+        Inventory quarantined = inventoryService.quarantineStock(id);
+        if (quarantined == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok(quarantined);
+    }
+
+    @PatchMapping("/{id}/release-quarantine")
+    public ResponseEntity<Inventory> releaseFromQuarantine(@PathVariable Long id) {
+        Inventory released = inventoryService.releaseFromQuarantine(id);
+        if (released == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok(released);
     }
 
     @DeleteMapping("/{id}")
@@ -54,5 +109,4 @@ public class InventoryController {
         inventoryService.deleteInventory(id);
         return ResponseEntity.noContent().build();
     }
-
 }
