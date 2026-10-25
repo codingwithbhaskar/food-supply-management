@@ -1,8 +1,11 @@
 package com.foodlink.fooditemservice.controller;
 
+import com.foodlink.fooditemservice.entity.FoodCategory;
 import com.foodlink.fooditemservice.entity.FoodItem;
 import com.foodlink.fooditemservice.service.FoodItemService;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -16,8 +19,18 @@ public class FoodItemController {
     private FoodItemService foodItemService;
 
     @GetMapping
-    public List<FoodItem> getALlFoodItems() {
-        return foodItemService.getAllFoodItems();
+    public ResponseEntity<List<FoodItem>> getAllFoodItems() {
+        return ResponseEntity.ok(foodItemService.getAllFoodItems());
+    }
+
+    @GetMapping("/active")
+    public ResponseEntity<List<FoodItem>> getActiveFoodItems() {
+        return ResponseEntity.ok(foodItemService.getActiveFoodItems());
+    }
+
+    @GetMapping("/category/{category}")
+    public ResponseEntity<List<FoodItem>> getFoodItemsByCategory(@PathVariable FoodCategory category) {
+        return ResponseEntity.ok(foodItemService.getFoodItemsByCategory(category));
     }
 
     @GetMapping("/{id}")
@@ -26,24 +39,34 @@ public class FoodItemController {
                 .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
     }
+
     @PostMapping
-    public ResponseEntity<FoodItem> createFoodItem(@RequestBody FoodItem foodItem) {
+    public ResponseEntity<FoodItem> createFoodItem(@Valid @RequestBody FoodItem foodItem) {
         FoodItem saved = foodItemService.createFoodItem(foodItem);
-        return ResponseEntity.ok(saved);
+        return ResponseEntity.status(HttpStatus.CREATED).body(saved);
     }
 
     @PutMapping("/{id}")
-    public  ResponseEntity<FoodItem> updateFoodItem(@PathVariable Long id, @RequestBody FoodItem foodItem) {
+    public ResponseEntity<FoodItem> updateFoodItem(@PathVariable Long id, @Valid @RequestBody FoodItem foodItem) {
         FoodItem updated = foodItemService.updateFoodItem(id, foodItem);
-        if(updated==null)
-        {
+        if (updated == null) {
             return ResponseEntity.notFound().build();
         }
         return ResponseEntity.ok(updated);
     }
+
+    @PatchMapping("/{id}/deactivate")
+    public ResponseEntity<FoodItem> deactivateFoodItem(@PathVariable Long id) {
+        FoodItem deactivated = foodItemService.deactivateFoodItem(id);
+        if (deactivated == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok(deactivated);
+    }
+
     @DeleteMapping("/{id}")
-    public ResponseEntity<FoodItem> deleteFoodItem(@PathVariable Long id) {
+    public ResponseEntity<Void> deleteFoodItem(@PathVariable Long id) {
         foodItemService.deleteFoodItem(id);
-        return ResponseEntity.ok().build();
+        return ResponseEntity.noContent().build();
     }
 }
