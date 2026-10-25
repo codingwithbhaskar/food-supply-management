@@ -1,6 +1,7 @@
 package com.foodlink.reporting_service.client;
 
 import com.foodlink.reporting_service.dto.external.InventoryDTO;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.stereotype.Component;
@@ -13,7 +14,7 @@ public class InventoryClient extends BaseServiceClient {
 
     private final String baseUrl;
 
-    public InventoryClient(RestClient restClient,
+    public InventoryClient(@Qualifier("serviceRestClient") RestClient restClient,
                            @Value("${services.inventory.url}") String baseUrl) {
         super(restClient);
         this.baseUrl = baseUrl;

@@ -1,6 +1,7 @@
 package com.foodlink.reporting_service.client;
 
 import com.foodlink.reporting_service.dto.external.DistributionDTO;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.stereotype.Component;
@@ -13,7 +14,7 @@ public class DistributionClient extends BaseServiceClient {
 
     private final String baseUrl;
 
-    public DistributionClient(RestClient restClient,
+    public DistributionClient(@Qualifier("serviceRestClient") RestClient restClient,
                               @Value("${services.distribution.url}") String baseUrl) {
         super(restClient);
         this.baseUrl = baseUrl;

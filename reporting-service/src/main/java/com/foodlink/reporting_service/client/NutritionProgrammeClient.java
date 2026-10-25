@@ -1,6 +1,7 @@
 package com.foodlink.reporting_service.client;
 
 import com.foodlink.reporting_service.dto.external.NutritionProgrammeDTO;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.stereotype.Component;
@@ -13,7 +14,7 @@ public class NutritionProgrammeClient extends BaseServiceClient {
 
     private final String baseUrl;
 
-    public NutritionProgrammeClient(RestClient restClient,
+    public NutritionProgrammeClient(@Qualifier("serviceRestClient") RestClient restClient,
                                     @Value("${services.nutrition-programme.url}") String baseUrl) {
         super(restClient);
         this.baseUrl = baseUrl;
