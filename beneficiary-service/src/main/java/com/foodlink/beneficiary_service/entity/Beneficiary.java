@@ -1,9 +1,12 @@
 package com.foodlink.beneficiary_service.entity;
 
 import jakarta.persistence.*;
-import lombok.AllArgsConstructor;
+import jakarta.validation.constraints.*;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import lombok.AllArgsConstructor;
+
+import java.time.LocalDate;
 
 @Entity
 @Table(name = "beneficiaries")
@@ -16,30 +19,58 @@ public class Beneficiary {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @NotBlank(message = "Name is required")
     @Column(nullable = false)
     private String name;
 
+    @NotNull(message = "Age is required")
+    @Min(value = 0, message = "Age cannot be negative")
+    @Max(value = 120, message = "Age must be realistic")
     @Column(nullable = false)
     private Integer age;
 
-    private String gender;
+    @NotNull(message = "Gender is required")
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private Gender gender;
 
+    @Pattern(regexp = "^[0-9]{10}$", message = "Contact number must be 10 digits")
     @Column(name = "contact_number")
     private String contactNumber;
 
+    private String address;
+
+    @NotBlank(message = "Location is required")
+    @Column(nullable = false)
     private String location;
 
+    @Min(value = 1, message = "Family size must be at least 1")
     @Column(name = "family_size")
     private Integer familySize;
 
+    @Enumerated(EnumType.STRING)
     @Column(name = "income_group")
-    private String incomeGroup;
+    private IncomeGroup incomeGroup;
 
-    private String category;
+    @NotNull(message = "Category is required")
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private BeneficiaryCategory category;
 
-    @Column(name = "nutritional_requirement")
-    private String nutritionalRequirement;
+    @PositiveOrZero(message = "Daily calorie requirement cannot be negative")
+    @Column(name = "daily_calorie_requirement")
+    private Double dailyCalorieRequirement;
 
-    @Column(name = "is_eligible")
-    private Boolean isEligible;
+    @Column(name = "dietary_restrictions")
+    private String dietaryRestrictions;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "eligibility_status", nullable = false)
+    private EligibilityStatus eligibilityStatus;
+
+    @Column(name = "registration_date")
+    private LocalDate registrationDate;
+
+    @Column(name = "is_active")
+    private Boolean isActive = true;
 }
