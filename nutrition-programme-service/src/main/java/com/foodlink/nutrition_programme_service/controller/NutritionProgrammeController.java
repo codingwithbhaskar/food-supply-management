@@ -1,12 +1,17 @@
 package com.foodlink.nutrition_programme_service.controller;
 
 import com.foodlink.nutrition_programme_service.entity.NutritionProgramme;
+import com.foodlink.nutrition_programme_service.entity.ProgrammeCategory;
+import com.foodlink.nutrition_programme_service.entity.ProgrammeStatus;
 import com.foodlink.nutrition_programme_service.service.NutritionProgrammeService;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/programmes")
@@ -16,8 +21,8 @@ public class NutritionProgrammeController {
     private NutritionProgrammeService nutritionProgrammeService;
 
     @GetMapping
-    public List<NutritionProgramme> getAllProgrammes() {
-        return nutritionProgrammeService.getAllProgrammes();
+    public ResponseEntity<List<NutritionProgramme>> getAllProgrammes() {
+        return ResponseEntity.ok(nutritionProgrammeService.getAllProgrammes());
     }
 
     @GetMapping("/{id}")
@@ -27,15 +32,38 @@ public class NutritionProgrammeController {
                 .orElse(ResponseEntity.notFound().build());
     }
 
+    @GetMapping("/status/{status}")
+    public ResponseEntity<List<NutritionProgramme>> getByStatus(@PathVariable ProgrammeStatus status) {
+        return ResponseEntity.ok(nutritionProgrammeService.getByStatus(status));
+    }
+
+    @GetMapping("/category/{category}")
+    public ResponseEntity<List<NutritionProgramme>> getByCategory(@PathVariable ProgrammeCategory category) {
+        return ResponseEntity.ok(nutritionProgrammeService.getByCategory(category));
+    }
+
+    @GetMapping("/count/status/{status}")
+    public ResponseEntity<Map<String, Object>> countByStatus(@PathVariable ProgrammeStatus status) {
+        return ResponseEntity.ok(Map.of("status", status, "count", nutritionProgrammeService.countByStatus(status)));
+    }
+
     @PostMapping
-    public ResponseEntity<NutritionProgramme> createProgramme(@RequestBody NutritionProgramme programme) {
-        NutritionProgramme saved = nutritionProgrammeService.createProgramme(programme);
-        return ResponseEntity.ok(saved);
+    public ResponseEntity<NutritionProgramme> createProgramme(@Valid @RequestBody NutritionProgramme programme) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(nutritionProgrammeService.createProgramme(programme));
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<NutritionProgramme> updateProgramme(@PathVariable Long id, @RequestBody NutritionProgramme programme) {
+    public ResponseEntity<NutritionProgramme> updateProgramme(@PathVariable Long id, @Valid @RequestBody NutritionProgramme programme) {
         NutritionProgramme updated = nutritionProgrammeService.updateProgramme(id, programme);
+        if (updated == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok(updated);
+    }
+
+    @PatchMapping("/{id}/status/{newStatus}")
+    public ResponseEntity<NutritionProgramme> changeStatus(@PathVariable Long id, @PathVariable ProgrammeStatus newStatus) {
+        NutritionProgramme updated = nutritionProgrammeService.changeStatus(id, newStatus);
         if (updated == null) {
             return ResponseEntity.notFound().build();
         }
