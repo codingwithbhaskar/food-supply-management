@@ -117,11 +117,25 @@ For a system this size, a monolith would genuinely be easier. Microservices were
                          ┌─────────┴──────────┐
                          │                    │
                          ▼                    ▼
-              ┌─────────────────┐   ┌──────────────────┐
-              │  Eureka Server  │   │   PostgreSQL     │
-              │    Port 8761    │   │   Port 5432      │
-              │ (service lookup)│   │ (shared database)│
-              └─────────────────┘   └──────────────────┘
+              ┌─────────────────┐   ┌──────────────────────┐
+              │  Eureka Server  │   │     PostgreSQL       │
+              │    Port 8761    │   │      Port 5432       │
+              │ (service lookup)│   │ one database per     │
+              └─────────────────┘   │ service (7 in total) │
+                                    └──────────────────────┘
+```
+
+Each service owns its own database. No service can read another service's tables, even by accident.
+
+```
+food-item-service           →  food_item_db
+beneficiary-service         →  beneficiary_db
+inventory-service           →  inventory_db
+distribution-service        →  distribution_db
+procurement-service         →  procurement_db
+nutrition-programme-service →  nutrition_programme_db
+quality-wastage-service     →  quality_wastage_db
+reporting-service           →  (no database — reads from the others over HTTP)
 ```
 
 ### How a Request Travels
@@ -390,43 +404,74 @@ Download from [postman.com/downloads](https://www.postman.com/downloads/) for te
 
 ## 7. How to Run
 
-### Step 1 — Create the Database
+### Step 1 — Create the Databases
 
-Open **pgAdmin**, then:
+Each service needs its own database. Open **pgAdmin**, right-click on any database under your PostgreSQL server, choose **Query Tool**, and run:
 
-1. In the left sidebar, expand **Servers**
-2. Click on your PostgreSQL server (enter the password if asked)
-3. Right-click **Databases** → **Create** → **Database...**
-4. Set **Database name** to: `food_supply_db`
-5. Click **Save**
+```sql
+CREATE DATABASE food_item_db;
+CREATE DATABASE beneficiary_db;
+CREATE DATABASE inventory_db;
+CREATE DATABASE distribution_db;
+CREATE DATABASE procurement_db;
+CREATE DATABASE nutrition_programme_db;
+CREATE DATABASE quality_wastage_db;
+```
 
-You should now see `food_supply_db` in the sidebar.
+Press **F5** to run. Then right-click **Databases** → **Refresh** to see all seven.
 
 **Or using the terminal:**
 
 ```bash
-psql -U postgres
-CREATE DATABASE food_supply_db;
-\q
+psql -U postgres -p 5432
 ```
 
-### Step 2 — Set Your Database Password
+Then paste the same seven `CREATE DATABASE` statements, and type `\q` to exit.
 
-Each of the eight domain services has a file at:
+**If you have more than one PostgreSQL version installed,** make sure you create these on the one running on port **5432** — that is the port the services connect to. Check a server's port in pgAdmin by right-clicking it → **Properties** → **Connection**.
+
+### Step 2 — Check the Connection Settings
+
+Each of the seven data-owning services has a file at:
 
 ```
 <service-name>/src/main/resources/application.properties
 ```
 
-Open each one and make sure the password matches your PostgreSQL password:
+Two things to check in each one.
+
+**The database name** must match the service:
+
+```properties
+# food-item-service
+spring.datasource.url=jdbc:postgresql://localhost:5432/food_item_db
+
+# beneficiary-service
+spring.datasource.url=jdbc:postgresql://localhost:5432/beneficiary_db
+
+# inventory-service
+spring.datasource.url=jdbc:postgresql://localhost:5432/inventory_db
+
+# distribution-service
+spring.datasource.url=jdbc:postgresql://localhost:5432/distribution_db
+
+# procurement-service
+spring.datasource.url=jdbc:postgresql://localhost:5432/procurement_db
+
+# nutrition-programme-service
+spring.datasource.url=jdbc:postgresql://localhost:5432/nutrition_programme_db
+
+# quality-wastage-service
+spring.datasource.url=jdbc:postgresql://localhost:5432/quality_wastage_db
+```
+
+**The password** must match your PostgreSQL password:
 
 ```properties
 spring.datasource.password=your_actual_password_here
 ```
 
-The services that need this are: `food-item-service`, `beneficiary-service`, `inventory-service`, `distribution-service`, `procurement-service`, `nutrition-programme-service`, `quality-wastage-service`.
-
-`reporting-service`, `api-gateway`, and `eureka-server` do not use the database, so they need no change.
+`reporting-service`, `api-gateway`, and `eureka-server` do not use a database, so they need no change here.
 
 ### Step 3 — Start the Services in Order
 
@@ -498,6 +543,14 @@ REPORTING-SERVICE             UP (1)
 
 If a service is missing, check its terminal for errors.
 
+The address next to each service should be an **IP address**, like `192.168.1.5:8081`, not a hostname. This is set by one line in each service's properties file:
+
+```properties
+eureka.instance.prefer-ip-address=true
+```
+
+Without it, Windows may register services under a hostname like `Bhaskar.mshome.net` — which happens when Docker Desktop, WSL, or Hyper-V is running. That name cannot be resolved by DNS, so the Gateway fails with a 500 error when it tries to forward a request. Using the IP address avoids the problem entirely.
+
 ### Step 5 — Test It
 
 Open Postman and send this request:
@@ -541,6 +594,8 @@ You should get back `201 Created` with the saved item, including a generated `id
 | Service does not appear in Eureka | Eureka was not running when the service started | Start Eureka first, then restart the service |
 | Gateway returns `503 Service Unavailable` | The target service is not running or not registered | Check Eureka dashboard to see if it is UP |
 | `No instances available` | Service name mismatch | Check `spring.application.name` matches the Gateway route |
+| `UnknownHostException: Failed to resolve '<name>.mshome.net'` | Docker/WSL/Hyper-V changed the machine hostname | Add `eureka.instance.prefer-ip-address=true` to every service and restart |
+| Tables created in the wrong database | The service's `spring.datasource.url` points at the wrong database | Fix the URL, drop the wrongly created tables, restart |
 
 ---
 
@@ -730,22 +785,31 @@ All services return errors in the same format.
 
 These are choices that were made on purpose, with reasons.
 
-### Shared Database Instead of One Database Per Service
+### One Database Per Service
 
-**What was done:** All eight services connect to the same PostgreSQL database, but each one only touches its own tables.
+**What was done:** Each of the seven data-owning services has its own PostgreSQL database. No service can read another service's tables.
 
-**The stricter alternative:** True microservices usually give each service its own separate database.
+**How this evolved:** The project started with a single shared database, because that was simpler while the services were still being built. Once all the services were working and the architecture was stable, it was split into seven separate databases.
 
-**Why the shared database was chosen:**
+**Why the split was worth doing:**
 
 | Shared database | Database per service |
 |---|---|
-| One database to install and manage | Eight databases to set up |
-| Easy to inspect all data in one place | Must check eight places |
-| Lower memory and setup cost | Much heavier for a solo project |
-| Services still stay separate in code | Stricter isolation |
+| Nothing stops a service querying another's tables | The boundary is physically enforced |
+| One schema shared by eight services gets tangled | Each service owns its schema completely |
+| Changing one table can break another service | Services can change their schema freely |
+| One database failure affects everything | Failures are contained |
 
-For a single-developer learning project, the operational cost of eight databases is not worth the extra purity. The service boundaries are still enforced in code — no service reads another service's tables.
+The real benefit is that the separation is no longer a matter of discipline. Before the split, nothing prevented a developer from writing a query that joined across service boundaries — it would have worked, and it would have quietly coupled two services together. Now it is impossible.
+
+**What made the split easy:** No code had to change. Not one line. That was possible because of two earlier decisions:
+
+1. Services reference each other by plain ID (`Long foodItemId`), not by JPA object relationships
+2. No service ever queried another service's tables
+
+Those choices looked like extra work at the time. They are what made this migration a configuration change instead of a rewrite.
+
+**The honest cost:** Seven databases to create and back up instead of one, and no way to run a single SQL query across all the data. For a system this size that is a real inconvenience — but it is the correct trade for a microservices architecture.
 
 ### Services Reference Each Other by ID, Not by Object
 
@@ -820,6 +884,14 @@ Entities stay as normal classes, because JPA requires a no-argument constructor 
 **Why:** Hardcoded addresses like `http://localhost:8083` break as soon as anything moves — a different server, a different port, a container with a dynamic IP. Service names stay stable.
 
 **Honest note:** On a single machine where all ports are fixed, Eureka adds no functional benefit over hardcoded URLs. It was included because it is the correct pattern at scale, and because the API Gateway uses it for routing.
+
+### Registering With Eureka by IP Address
+
+**What was done:** Every service sets `eureka.instance.prefer-ip-address=true`.
+
+**Why:** By default, services register under the machine's hostname. On Windows, that hostname changes when Docker Desktop, WSL, or Hyper-V is running — it becomes something like `Bhaskar.mshome.net`. That name exists only inside Microsoft's virtual network and cannot be resolved by DNS, so the Gateway fails to forward any request.
+
+Registering by IP address removes the DNS lookup entirely. This is also what production systems do, because in cloud and container environments hostnames are unpredictable and often unresolvable.
 
 ---
 
@@ -902,6 +974,7 @@ The `client` package replaces what `repository` does in other services. Instead 
 
 **Working:**
 - Eight domain services with full CRUD, validation, and business rules
+- One database per service, with no shared tables
 - Cross-service reporting with graceful degradation
 - Service discovery with Eureka
 - API Gateway routing all services through one port
@@ -911,3 +984,4 @@ The `client` package replaces what `repository` does in other services. Instead 
 - Docker and Docker Compose
 - A web frontend
 - Automated tests
+- Database migrations (Hibernate currently creates tables automatically, which is not safe for production)
