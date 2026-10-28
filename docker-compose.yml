@@ -1,0 +1,357 @@
+# ============================================================
+#  Integrated Food Supply & Nutrition Management
+#  docker-compose.yml
+#
+#  Starts the whole system: PostgreSQL, Eureka, the API Gateway
+#  and all eight application services -- eleven containers on
+#  one private network.
+#
+#  Run it with:   docker compose up -d
+#  Watch it with: docker compose logs -f
+#  Stop it with:  docker compose down
+# ============================================================
+
+# Sets the project name, so containers and the network are all
+# prefixed "foodlink" instead of being named after the folder
+# (which has spaces and an & in it).
+name: foodlink
+
+services:
+
+  # ==========================================================
+  #  PostgreSQL
+  # ==========================================================
+  postgres:
+    image: postgres:18
+    container_name: foodlink-postgres
+    environment:
+      POSTGRES_USER: postgres
+
+      # >>> REPLACE THIS with the same password that is already
+      # >>> in your application.properties files. If these two
+      # >>> do not match, every service will fail with a
+      # >>> "password authentication failed" error.
+      POSTGRES_PASSWORD: root
+
+    ports:
+      # host:container
+      #
+      # Host port 5434, NOT 5432. Your Windows PostgreSQL 18
+      # already owns 5432 and PostgreSQL 16 owns 5433, so Docker
+      # cannot bind either of them -- it would fail with
+      # "port is already allocated".
+      #
+      # This mapping is only so pgAdmin can reach the container
+      # from Windows. The services inside Docker do not use it;
+      # they connect to "postgres:5432" on the private network,
+      # where there is no conflict.
+      - "5434:5432"
+
+    volumes:
+      # A named volume. Your data lives here and survives
+      # `docker compose down` and container restarts. It is
+      # deleted only by `docker compose down -v`.
+      - pgdata:/var/lib/postgresql
+      
+      # The init script. :ro means read-only.
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+
+    healthcheck:
+      # PostgreSQL takes a few seconds to accept connections
+      # after the container starts. Without this check the
+      # services would start too early, fail to connect, and
+      # crash. pg_isready ships inside the postgres image.
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+    networks: [foodlink-net]
+    restart: unless-stopped
+
+  # ==========================================================
+  #  Eureka service registry
+  # ==========================================================
+  eureka-server:
+    image: foodlink/eureka-server:1.0
+    container_name: foodlink-eureka
+    ports:
+      # Needed so you can open the dashboard at
+      # http://localhost:8761 in your Windows browser.
+      - "8761:8761"
+    environment:
+      # The JVM reads JAVA_TOOL_OPTIONS automatically, with no
+      # change to the Dockerfile. Ten JVMs on one laptop will
+      # each grab as much memory as they like unless told not
+      # to, so each one is capped at 256 MB of heap.
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+    networks: [foodlink-net]
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  #  Food items -- the master catalogue
+  # ----------------------------------------------------------
+  food-item-service:
+    image: foodlink/food-item-service:1.0
+    container_name: foodlink-food-item
+    ports:
+      - "8081:8081"
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+
+      # These override the matching lines in
+      # application.properties. Spring Boot turns
+      # SPRING_DATASOURCE_URL into spring.datasource.url
+      # automatically, and an environment variable always wins
+      # over a properties file. Your properties files keep
+      # saying localhost, so IntelliJ still works unchanged.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/food_item_db
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    depends_on:
+      # Wait until PostgreSQL actually answers, not just
+      # until its container has started.
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks: [foodlink-net]
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  #  Beneficiaries -- the people who receive food
+  # ----------------------------------------------------------
+  beneficiary-service:
+    image: foodlink/beneficiary-service:1.0
+    container_name: foodlink-beneficiary
+    ports:
+      - "8082:8082"
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+
+      # These override the matching lines in
+      # application.properties. Spring Boot turns
+      # SPRING_DATASOURCE_URL into spring.datasource.url
+      # automatically, and an environment variable always wins
+      # over a properties file. Your properties files keep
+      # saying localhost, so IntelliJ still works unchanged.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/beneficiary_db
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    depends_on:
+      # Wait until PostgreSQL actually answers, not just
+      # until its container has started.
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks: [foodlink-net]
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  #  Inventory -- stock levels per warehouse
+  # ----------------------------------------------------------
+  inventory-service:
+    image: foodlink/inventory-service:1.0
+    container_name: foodlink-inventory
+    ports:
+      - "8083:8083"
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+
+      # These override the matching lines in
+      # application.properties. Spring Boot turns
+      # SPRING_DATASOURCE_URL into spring.datasource.url
+      # automatically, and an environment variable always wins
+      # over a properties file. Your properties files keep
+      # saying localhost, so IntelliJ still works unchanged.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/inventory_db
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    depends_on:
+      # Wait until PostgreSQL actually answers, not just
+      # until its container has started.
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks: [foodlink-net]
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  #  Distribution -- food handed out to beneficiaries
+  # ----------------------------------------------------------
+  distribution-service:
+    image: foodlink/distribution-service:1.0
+    container_name: foodlink-distribution
+    ports:
+      - "8084:8084"
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+
+      # These override the matching lines in
+      # application.properties. Spring Boot turns
+      # SPRING_DATASOURCE_URL into spring.datasource.url
+      # automatically, and an environment variable always wins
+      # over a properties file. Your properties files keep
+      # saying localhost, so IntelliJ still works unchanged.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/distribution_db
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    depends_on:
+      # Wait until PostgreSQL actually answers, not just
+      # until its container has started.
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks: [foodlink-net]
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  #  Procurement -- buying food from suppliers
+  # ----------------------------------------------------------
+  procurement-service:
+    image: foodlink/procurement-service:1.0
+    container_name: foodlink-procurement
+    ports:
+      - "8085:8085"
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+
+      # These override the matching lines in
+      # application.properties. Spring Boot turns
+      # SPRING_DATASOURCE_URL into spring.datasource.url
+      # automatically, and an environment variable always wins
+      # over a properties file. Your properties files keep
+      # saying localhost, so IntelliJ still works unchanged.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/procurement_db
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    depends_on:
+      # Wait until PostgreSQL actually answers, not just
+      # until its container has started.
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks: [foodlink-net]
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  #  Nutrition programmes and enrollments
+  # ----------------------------------------------------------
+  nutrition-programme-service:
+    image: foodlink/nutrition-programme-service:1.0
+    container_name: foodlink-nutrition
+    ports:
+      - "8086:8086"
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+
+      # These override the matching lines in
+      # application.properties. Spring Boot turns
+      # SPRING_DATASOURCE_URL into spring.datasource.url
+      # automatically, and an environment variable always wins
+      # over a properties file. Your properties files keep
+      # saying localhost, so IntelliJ still works unchanged.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/nutrition_programme_db
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    depends_on:
+      # Wait until PostgreSQL actually answers, not just
+      # until its container has started.
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks: [foodlink-net]
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  #  Quality inspections and wastage records
+  # ----------------------------------------------------------
+  quality-wastage-service:
+    image: foodlink/quality-wastage-service:1.0
+    container_name: foodlink-quality-wastage
+    ports:
+      - "8087:8087"
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+
+      # These override the matching lines in
+      # application.properties. Spring Boot turns
+      # SPRING_DATASOURCE_URL into spring.datasource.url
+      # automatically, and an environment variable always wins
+      # over a properties file. Your properties files keep
+      # saying localhost, so IntelliJ still works unchanged.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/quality_wastage_db
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    depends_on:
+      # Wait until PostgreSQL actually answers, not just
+      # until its container has started.
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks: [foodlink-net]
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  #  Reporting -- has no database. It calls the seven services
+  #  above through Eureka and combines their answers. Because
+  #  it degrades gracefully, it does not need them to be up
+  #  before it starts.
+  # ----------------------------------------------------------
+  reporting-service:
+    image: foodlink/reporting-service:1.0
+    container_name: foodlink-reporting
+    ports:
+      - "8088:8088"
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      # The services.*.url properties are left alone. They
+      # already say http://FOOD-ITEM-SERVICE and so on, which
+      # Eureka resolves by name -- that works identically
+      # inside Docker.
+    depends_on:
+      eureka-server:
+        condition: service_started
+    networks: [foodlink-net]
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  #  API Gateway -- the single front door, port 8080
+  # ----------------------------------------------------------
+  api-gateway:
+    image: foodlink/api-gateway:1.0
+    container_name: foodlink-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    depends_on:
+      eureka-server:
+        condition: service_started
+    networks: [foodlink-net]
+    restart: unless-stopped
+
+# ============================================================
+#  Network
+#
+#  A private bridge network. Inside it, every service name
+#  above becomes a working hostname: "postgres", "eureka-server",
+#  "food-item-service" and so on. This is what replaces
+#  localhost -- Docker runs its own small DNS server for this
+#  network and resolves those names to container IP addresses.
+# ============================================================
+networks:
+  foodlink-net:
+    driver: bridge
+
+# ============================================================
+#  Volume
+#
+#  Named volumes are managed by Docker and live outside the
+#  containers, so deleting and recreating a container does not
+#  touch the data. Inspect it with: docker volume ls
+# ============================================================
+volumes:
+  pgdata:
