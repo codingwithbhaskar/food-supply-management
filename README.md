@@ -14,10 +14,11 @@ Built with Java 21, Spring Boot, Spring Cloud, and PostgreSQL.
 4. [Services](#4-services)
 5. [Technology Stack](#5-technology-stack)
 6. [Prerequisites](#6-prerequisites)
-7. [How to Run](#7-how-to-run)
-8. [API Reference](#8-api-reference)
-9. [Design Decisions](#9-design-decisions)
-10. [Project Structure](#10-project-structure)
+7. [How to Run With Docker](#7-how-to-run-with-docker)
+8. [How to Run Without Docker](#8-how-to-run-without-docker)
+9. [API Reference](#9-api-reference)
+10. [Design Decisions](#10-design-decisions)
+11. [Project Structure](#11-project-structure)
 
 ---
 
@@ -354,12 +355,33 @@ Builds reports by calling the other seven services. It has **no database of its 
 | Boilerplate | Lombok | Removes repetitive getter/setter code |
 | Build | Maven | Dependency management and builds |
 | Testing | Postman | Manual API testing |
+| Containers | Docker | Packaging each service into an image that runs anywhere |
+| Orchestration | Docker Compose | Starting all eleven containers together on one network |
 
 ---
 
 ## 6. Prerequisites
 
-Install these before running the project.
+There are two ways to run this project, and they need different things installed.
+
+**If you use Docker (Section 7, recommended):** you need only Docker Desktop. Java, PostgreSQL and Maven are not required on your machine — Docker brings its own copies inside the containers.
+
+**If you run it directly (Section 8):** you need Java 21, PostgreSQL, and an IDE.
+
+Postman is useful either way, for testing the APIs.
+
+### Docker Desktop
+
+Download from [docker.com](https://www.docker.com/products/docker-desktop/). On Windows it will offer to enable WSL 2 during installation — accept it.
+
+Check it works:
+
+```bash
+docker --version
+docker compose version
+```
+
+Docker Desktop must be **running** (the whale icon in your system tray) before any `docker` command will work.
 
 ### Java 21
 
@@ -402,7 +424,207 @@ Download from [postman.com/downloads](https://www.postman.com/downloads/) for te
 
 ---
 
-## 7. How to Run
+## 7. How to Run With Docker
+
+This is the easiest way. One command starts everything: PostgreSQL, all seven databases, Eureka, the Gateway and all eight services — eleven containers in total.
+
+You do not need Java, Maven or PostgreSQL installed. Docker brings its own copies inside the containers.
+
+### Step 1 — Set the Database Password
+
+Open `docker-compose.yml` in the project root and find this line:
+
+```yaml
+      POSTGRES_PASSWORD: PUT_YOUR_PASSWORD_HERE
+```
+
+Replace it with any password you like — `postgres` is fine for local work.
+
+Then make sure the **same** password appears in all seven data services' `application.properties`:
+
+```properties
+spring.datasource.password=<the same password>
+```
+
+If these two do not match, every data service will start and then fail with `password authentication failed for user "postgres"`.
+
+### Step 2 — Free the Ports
+
+Docker needs ports **8080**, **8081–8088** and **8761** on your machine. If you have any of the services running in your IDE, stop them first.
+
+On Windows, check with PowerShell:
+
+```powershell
+Get-NetTCPConnection -State Listen -LocalPort 8080,8081,8082,8083,8084,8085,8086,8087,8088,8761 -ErrorAction SilentlyContinue
+```
+
+**Empty output is what you want.** Any rows mean something is still running on those ports.
+
+Your own PostgreSQL installation can keep running. The container maps to host port **5434**, not 5432, so there is no clash.
+
+### Step 3 — Build and Start
+
+```bash
+cd "Integrated Food Supply & Nutrition Management"
+docker compose up -d --build
+```
+
+- `--build` builds the ten images from the Dockerfiles in each service folder
+- `-d` means detached — it runs in the background and gives your prompt back
+
+**The first build takes 20–30 minutes.** Each service downloads its own copy of every dependency, because each one builds in its own isolated container. Later runs take seconds, since Docker reuses the layers it already has.
+
+Watch it start:
+
+```bash
+docker compose logs -f
+```
+
+`Ctrl+C` stops watching. It does **not** stop the containers.
+
+### Step 4 — Check It Worked
+
+```bash
+docker compose ps
+```
+
+Eleven containers, all `running`, with `postgres` showing `(healthy)`.
+
+Check the seven databases exist:
+
+```bash
+docker exec foodlink-postgres psql -U postgres -c "\l"
+```
+
+Open the Eureka dashboard at **http://localhost:8761**. Nine applications should be registered — the Gateway, reporting, and the seven data services.
+
+Then test the whole system in Postman:
+
+```
+GET http://localhost:8080/api/reports/dashboard
+```
+
+You should get `"complete": true` with zeros everywhere. The zeros are correct — the databases are brand new. Add records using the requests in Section 9 and the numbers will fill in.
+
+That one response travels through every part of the system: Postman to the Gateway container, a Eureka lookup, seven service containers, seven separate databases in the PostgreSQL container, and back.
+
+### Everyday Commands
+
+| Command | What it does |
+|---|---|
+| `docker compose up -d` | Start everything in the background |
+| `docker compose ps` | Show what is running |
+| `docker compose logs -f` | Watch all logs live |
+| `docker compose logs -f food-item-service` | Watch one service's logs |
+| `docker compose restart food-item-service` | Restart one service |
+| `docker compose stop` | Stop everything, keep containers and data |
+| `docker compose down` | Stop and remove the containers, keep the data |
+| `docker compose down -v` | Stop, remove containers, **and delete all data** |
+| `docker compose up -d --build <service>` | Rebuild and restart one service after a code change |
+
+### After You Change Code
+
+A container runs the code that was compiled into its image. Editing a Java file changes nothing in a running container. Rebuild that one service:
+
+```bash
+docker compose up -d --build food-item-service
+```
+
+This is fast, usually under a minute, because the dependency download layer is cached and only your source is recompiled.
+
+### How the Containers Find Each Other
+
+This is the part that confuses people most, so it is worth explaining properly.
+
+Inside a container, `localhost` means **that container itself** — not your computer. So `localhost:5432` would make a service look for PostgreSQL inside its own container, where there is none.
+
+Docker Compose solves this by creating a private network and running a small DNS server on it. Every service name in `docker-compose.yml` becomes a working hostname:
+
+| Outside Docker | Inside Docker |
+|---|---|
+| `localhost:5432` | `postgres:5432` |
+| `localhost:8761` | `eureka-server:8761` |
+
+These addresses are supplied as **environment variables** in `docker-compose.yml`:
+
+```yaml
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/food_item_db
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka/
+```
+
+Spring Boot converts `SPRING_DATASOURCE_URL` into `spring.datasource.url` automatically, and an environment variable always beats a properties file.
+
+This is why **the properties files still say `localhost` and are never edited for Docker**. Running from the IDE keeps working exactly as before; running in Docker uses the container names instead. One codebase, two working modes, nothing to switch back and forth.
+
+### Startup Order
+
+A service cannot start before its database is ready. The compose file handles this:
+
+```yaml
+    depends_on:
+      postgres:
+        condition: service_healthy
+```
+
+PostgreSQL has a health check that runs `pg_isready` every ten seconds. The seven data services wait until it passes. Without this they would start too early, fail to connect, and crash in a loop — producing a confusing pile of logs where the real cause is buried.
+
+Eureka needs no health check. A service that cannot reach Eureka logs a warning and retries on its next heartbeat, so it catches up on its own.
+
+### The `init-db.sql` File
+
+This file sits in the project root and creates the seven databases:
+
+```sql
+CREATE DATABASE food_item_db;
+CREATE DATABASE beneficiary_db;
+...
+```
+
+Docker runs it automatically the very first time the PostgreSQL container starts with an empty data volume, because the compose file mounts it into `/docker-entrypoint-initdb.d/`.
+
+**It does not run again** on later starts, because by then the volume already has data. If you change this file, you must delete the volume first:
+
+```bash
+docker compose down -v
+docker compose up -d
+```
+
+The `-v` deletes the volume and everything in it.
+
+### Viewing the Container's Databases in pgAdmin
+
+Add a **new server** in pgAdmin:
+
+| Field | Value |
+|---|---|
+| Host | `localhost` |
+| Port | **5434** |
+| Username | `postgres` |
+| Password | the one from Step 1 |
+
+Name it something like "Docker PG 18" so you do not confuse it with your own installation on 5432.
+
+### Common Docker Problems
+
+| Problem | Cause | Fix |
+|---|---|---|
+| `port is already allocated` | A service is running outside Docker on the same port | Stop it, then `docker compose up -d` again |
+| `container foodlink-postgres is unhealthy` | PostgreSQL failed to start | `docker compose logs postgres` — the reason is in the first few lines |
+| `in 18+, these Docker images are configured to store database data in...` | The volume is mounted at `/var/lib/postgresql/data`, which is the PostgreSQL 15–17 path | Mount it at `/var/lib/postgresql` instead, then `docker compose down -v` and start again |
+| `password authentication failed` | The password in `docker-compose.yml` does not match `application.properties` | Make them the same, then `docker compose down -v` and start again |
+| A service is missing from Eureka | Its Spring context failed to start, so it never registered | `docker compose logs <service>` — the real error sits just above `APPLICATION FAILED TO START` |
+| Code changes have no effect | The container is still running the old image | `docker compose up -d --build <service>` |
+| `repo.maven.apache.org:443 failed to respond` during build | Maven Central dropped the connection mid-download | Run the build again. Docker keeps the layers that already succeeded |
+| Databases are empty after editing `init-db.sql` | That script only runs on a brand-new volume | `docker compose down -v`, then `docker compose up -d` |
+
+---
+
+## 8. How to Run Without Docker
+
+This is the original way: PostgreSQL installed on your machine, and the ten services started one by one from your IDE.
+
+It is more work than Section 7, but it is still worth knowing. Running a service from the IDE gives you breakpoints, hot reload, and instant restarts — all of which are slower or harder inside a container. Most developers use Docker to run the services they are *not* working on, and the IDE for the one they are.
 
 ### Step 1 — Create the Databases
 
@@ -596,10 +818,11 @@ You should get back `201 Created` with the saved item, including a generated `id
 | `No instances available` | Service name mismatch | Check `spring.application.name` matches the Gateway route |
 | `UnknownHostException: Failed to resolve '<name>.mshome.net'` | Docker/WSL/Hyper-V changed the machine hostname | Add `eureka.instance.prefer-ip-address=true` to every service and restart |
 | Tables created in the wrong database | The service's `spring.datasource.url` points at the wrong database | Fix the URL, drop the wrongly created tables, restart |
+| `Failed to bind properties under 'eureka.instance.prefer-ip-address' to boolean` | A stray character in `application.properties`, such as `true~` | Remove it. The whole Spring context fails on one bad property, so the service never registers |
 
 ---
 
-## 8. API Reference
+## 9. API Reference
 
 All requests go through the Gateway at `http://localhost:8080`.
 
@@ -781,7 +1004,7 @@ All services return errors in the same format.
 
 ---
 
-## 9. Design Decisions
+## 10. Design Decisions
 
 These are choices that were made on purpose, with reasons.
 
@@ -893,9 +1116,39 @@ Entities stay as normal classes, because JPA requires a no-argument constructor 
 
 Registering by IP address removes the DNS lookup entirely. This is also what production systems do, because in cloud and container environments hostnames are unpredictable and often unresolvable.
 
+### Multi-Stage Docker Builds
+
+**What was done:** Each Dockerfile has two stages. The first compiles the project with Maven. The second copies only the finished `.jar` into a clean image that holds just the Java runtime.
+
+**Why:** A single-stage image would ship Maven, the full source code, and the downloaded dependency cache to every machine that runs it — several hundred megabytes of things that are useless at runtime, plus your source code handed to anyone who pulls the image.
+
+The two-stage version keeps none of that. The seven data services come out at 185 MB each, the Gateway at 172 MB, and reporting at 157 MB.
+
+That last number is worth noticing: `reporting-service` is the smallest because it has no database, so its `pom.xml` carries neither JPA nor the PostgreSQL driver. The image size reflects a real architectural fact.
+
+### Running PostgreSQL in a Container
+
+**What was done:** Docker Compose runs PostgreSQL itself, and `init-db.sql` creates all seven databases on first start.
+
+**Why:** It makes the project genuinely portable. Someone can clone the repository and have the whole system running with one command, with nothing installed but Docker — no PostgreSQL to set up, no databases to create by hand, no password to configure in seven files.
+
+**A detail that cost an hour:** PostgreSQL 18 changed where the official image stores its data. Versions 15 to 17 used `/var/lib/postgresql/data`, which is what almost every tutorial still shows. Version 18 writes into a version-named subdirectory — `/var/lib/postgresql/18/docker` — so that a later `pg_upgrade` to version 19 can sit beside it in the same volume. The volume must therefore be mounted one level higher, at `/var/lib/postgresql`. Mounting the old path makes the container start and then refuse to become healthy.
+
+**Honest note:** In production the database would not be a container at all. It would be a managed service such as Amazon RDS or Google Cloud SQL, which handles backups, failover and upgrades. A containerised database is right for local development and for demos, not for real data.
+
+### Container Addresses as Environment Variables, Not Edited Properties
+
+**What was done:** `docker-compose.yml` passes `SPRING_DATASOURCE_URL` and `EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE` as environment variables. The `application.properties` files were left untouched and still say `localhost`.
+
+**Why:** The obvious approach — editing `localhost` to `postgres` in seven properties files — works in Docker and immediately breaks running anything from the IDE. You would then be editing the same seven files back and forth depending on how you wanted to run the project, and eventually committing the wrong version.
+
+Spring Boot reads environment variables with a higher priority than properties files, and maps `SPRING_DATASOURCE_URL` to `spring.datasource.url` automatically. So the properties file holds the default that suits local development, and Docker overrides it at runtime. Both modes work from the same committed code, with nothing to remember.
+
+This is the standard approach for containerised Spring applications, and it is the same mechanism you would later use to inject real secrets from a secrets manager instead of storing them in a file.
+
 ---
 
-## 10. Project Structure
+## 11. Project Structure
 
 ```
 Integrated Food Supply & Nutrition Management/
@@ -908,8 +1161,13 @@ Integrated Food Supply & Nutrition Management/
 ├── procurement-service/        (8085)
 ├── nutrition-programme-service/ (8086)
 ├── quality-wastage-service/    (8087)
-└── reporting-service/          (8088)
+├── reporting-service/          (8088)
+├── docker-compose.yml          Runs all eleven containers together
+├── init-db.sql                 Creates the seven databases on first start
+└── README.md
 ```
+
+Every service folder also contains a `Dockerfile` next to its `pom.xml`, which describes how to build that service into an image.
 
 ### Inside a Domain Service
 
@@ -978,10 +1236,13 @@ The `client` package replaces what `repository` does in other services. Instead 
 - Cross-service reporting with graceful degradation
 - Service discovery with Eureka
 - API Gateway routing all services through one port
+- A Dockerfile for every service, building images of 157–185 MB
+- Docker Compose running the whole system — eleven containers, one command
 
 **Not yet built:**
 - Authentication and authorisation (the API is currently open)
-- Docker and Docker Compose
+- A circuit breaker (Resilience4j) in front of the cross-service calls
 - A web frontend
 - Automated tests
 - Database migrations (Hibernate currently creates tables automatically, which is not safe for production)
+- Health check endpoints (Spring Boot Actuator), which would let Compose wait for each service the way it waits for PostgreSQL

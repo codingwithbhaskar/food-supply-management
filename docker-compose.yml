@@ -51,8 +51,8 @@ services:
       # A named volume. Your data lives here and survives
       # `docker compose down` and container restarts. It is
       # deleted only by `docker compose down -v`.
-      - pgdata:/var/lib/postgresql
-      
+      - pgdata:/var/lib/postgresql/data
+
       # The init script. :ro means read-only.
       - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
 
@@ -61,13 +61,13 @@ services:
       # after the container starts. Without this check the
       # services would start too early, fail to connect, and
       # crash. pg_isready ships inside the postgres image.
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 30s
 
-    networks: [foodlink-net]
+    networks: [ foodlink-net ]
     restart: unless-stopped
 
   # ==========================================================
@@ -86,7 +86,7 @@ services:
       # each grab as much memory as they like unless told not
       # to, so each one is capped at 256 MB of heap.
       JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
-    networks: [foodlink-net]
+    networks: [ foodlink-net ]
     restart: unless-stopped
 
   # ----------------------------------------------------------
@@ -115,7 +115,7 @@ services:
         condition: service_healthy
       eureka-server:
         condition: service_started
-    networks: [foodlink-net]
+    networks: [ foodlink-net ]
     restart: unless-stopped
 
   # ----------------------------------------------------------
@@ -144,7 +144,7 @@ services:
         condition: service_healthy
       eureka-server:
         condition: service_started
-    networks: [foodlink-net]
+    networks: [ foodlink-net ]
     restart: unless-stopped
 
   # ----------------------------------------------------------
@@ -173,7 +173,7 @@ services:
         condition: service_healthy
       eureka-server:
         condition: service_started
-    networks: [foodlink-net]
+    networks: [ foodlink-net ]
     restart: unless-stopped
 
   # ----------------------------------------------------------
@@ -202,7 +202,7 @@ services:
         condition: service_healthy
       eureka-server:
         condition: service_started
-    networks: [foodlink-net]
+    networks: [ foodlink-net ]
     restart: unless-stopped
 
   # ----------------------------------------------------------
@@ -231,7 +231,7 @@ services:
         condition: service_healthy
       eureka-server:
         condition: service_started
-    networks: [foodlink-net]
+    networks: [ foodlink-net ]
     restart: unless-stopped
 
   # ----------------------------------------------------------
@@ -260,7 +260,7 @@ services:
         condition: service_healthy
       eureka-server:
         condition: service_started
-    networks: [foodlink-net]
+    networks: [ foodlink-net ]
     restart: unless-stopped
 
   # ----------------------------------------------------------
@@ -289,7 +289,7 @@ services:
         condition: service_healthy
       eureka-server:
         condition: service_started
-    networks: [foodlink-net]
+    networks: [ foodlink-net ]
     restart: unless-stopped
 
   # ----------------------------------------------------------
@@ -313,7 +313,7 @@ services:
     depends_on:
       eureka-server:
         condition: service_started
-    networks: [foodlink-net]
+    networks: [ foodlink-net ]
     restart: unless-stopped
 
   # ----------------------------------------------------------
@@ -330,7 +330,7 @@ services:
     depends_on:
       eureka-server:
         condition: service_started
-    networks: [foodlink-net]
+    networks: [ foodlink-net ]
     restart: unless-stopped
 
 # ============================================================
