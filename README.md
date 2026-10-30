@@ -209,6 +209,36 @@ Notice three things:
 
 The difference between null and zero matters a lot. A dashboard showing "Total Stock: 0" when the service was simply offline would cause real panic.
 
+### The Circuit Breaker
+
+Returning a useful answer is only half the problem. The other half is **how long it takes**.
+
+Without a circuit breaker, every dashboard request still tries the dead service, waits out the connection timeout, retries, waits again, and only then gives up. The response is correct but slow, and meanwhile the system keeps hammering a service it already knows is down.
+
+`reporting-service` keeps a separate circuit breaker for each of the seven services it calls. Measured on this project with `inventory-service` stopped:
+
+| State | Dashboard response time |
+|---|---|
+| All services healthy | **0.43 s** |
+| `inventory-service` down, circuit CLOSED | **9.83 s** |
+| `inventory-service` down, circuit OPEN | **0.28 s** |
+
+Same response body in all three cases. The open circuit is marginally faster than the healthy baseline, because it makes six calls instead of seven.
+
+A breaker moves through three states:
+
+- **CLOSED** — normal. Calls pass through and results are recorded. (The naming trips everyone up: a closed circuit conducts, like a closed switch.)
+- **OPEN** — too many recent calls failed. Every call is rejected instantly without being attempted.
+- **HALF_OPEN** — after a wait, three test calls are allowed through. If they succeed the breaker closes; if they fail it opens again.
+
+Seven separate breakers, not one shared breaker. If `inventory-service` dies, calls to the other six keep flowing normally. A single shared breaker would open on inventory's failures and cut off six perfectly healthy services — the most common way this pattern gets implemented wrongly.
+
+You can watch all of this live:
+
+```bash
+docker exec foodlink-reporting curl -s http://localhost:9088/actuator/circuitbreakers
+```
+
 ---
 
 ## 4. Services
@@ -358,6 +388,7 @@ Builds reports by calling the other seven services. It has **no database of its 
 | Containers | Docker | Packaging each service into an image that runs anywhere |
 | Orchestration | Docker Compose | Starting all eleven containers together on one network |
 | Health & Monitoring | Spring Boot Actuator | Reports whether a service can actually serve requests |
+| Fault Tolerance | Resilience4j | Circuit breakers and retries around cross-service calls |
 
 ---
 
@@ -1282,6 +1313,76 @@ RUN --mount=type=cache,target=/root/.m2,sharing=locked \
 
 This matters for anyone cloning the repository, since `docker compose up --build` is the documented way to start it.
 
+### One Circuit Breaker Per Downstream Service
+
+**What was done:** `reporting-service` keeps seven independent circuit breakers, each named after the service it guards — the same name the client's `getServiceName()` returns, and the same name Eureka uses.
+
+**Why:** A single shared breaker would open on one service's failures and reject calls to all six healthy ones. The breakers are created on demand from `getServiceName()` in `BaseServiceClient`, so adding an eighth client would get its own breaker with no configuration at all.
+
+**Measured effect**, with `inventory-service` stopped: the dashboard went from 9.83 s to 0.28 s once the breaker opened, with an identical response body. The slow version is what the code did before — waiting out a connect timeout, three times over because of retry, for a service it had already failed to reach seconds earlier.
+
+### Retry Must Not Retry Into an Open Circuit
+
+**What was done:**
+
+```properties
+resilience4j.retry.configs.default.ignore-exceptions=io.github.resilience4j.circuitbreaker.CallNotPermittedException
+```
+
+**Why:** Retry wraps the circuit breaker, not the other way round. That ordering is correct — a transient blip should be retried before it is counted as a failure. But it means that when the breaker is open, each request would burn three attempts, every one of them rejected instantly for the same reason.
+
+`CallNotPermittedException` means the breaker has already made its decision. There is nothing to retry. One line of config removes two wasted attempts per request.
+
+Retrying at all is only safe because every call this service makes is a `GET`. Nothing is written twice.
+
+### 4xx Responses Do Not Count as Failures
+
+**What was done:**
+
+```properties
+resilience4j.circuitbreaker.configs.default.ignore-exceptions=org.springframework.web.client.HttpClientErrorException
+```
+
+**Why:** `RestClient` throws on any non-2xx response, including 404 and 400. But a 404 means "that record does not exist" — a normal business answer from a perfectly healthy service. Left unconfigured, routine 4xx responses would accumulate toward the failure rate and eventually open a circuit on a service that was never broken.
+
+5xx responses and connection errors still count, which is the distinction that matters: the service being wrong about one record is not the service being down.
+
+### Slow Calls Count as Failures
+
+**What was done:**
+
+```properties
+resilience4j.circuitbreaker.configs.default.slow-call-duration-threshold=3s
+resilience4j.circuitbreaker.configs.default.slow-call-rate-threshold=50
+```
+
+**Why:** A service that answers in 4.9 seconds every single time never technically fails, so a failure-rate-only breaker would never trip — while the dashboard became unusable. Treating slow as failing catches a degraded service, not just a dead one.
+
+The threshold was verified rather than guessed. On first use each breaker recorded exactly one slow call — cold start, first Eureka lookup, first TCP connection. Across the following requests `slowCalls` stayed at 1 while `bufferedCalls` climbed to 10 and then the slow call slid out of the window entirely. Normal calls are far below 3 seconds, so the threshold does not fire on healthy traffic.
+
+### An Open Circuit Must Not Mark the Service Unhealthy
+
+**What was done:**
+
+```properties
+resilience4j.circuitbreaker.configs.default.register-health-indicator=true
+resilience4j.circuitbreaker.configs.default.allow-health-indicator-to-fail=false
+```
+
+**Why:** Registering the health indicator makes breaker state visible in `/actuator/health`, which is useful. But by default an open breaker reports `DOWN`, and that would be wrong here.
+
+`reporting-service` with a dead downstream is **working exactly as designed**. Graceful degradation is the feature. Marking the container unhealthy would invert the meaning of the health check built earlier: it would report a problem in `reporting-service` when the problem is somewhere else entirely, and it would do so precisely when reporting is doing its job.
+
+### Setter Injection in `BaseServiceClient`
+
+**What was done:** the circuit breaker and retry registries reach `BaseServiceClient` through one `@Autowired` setter rather than through the constructor.
+
+**Why:** Constructor injection is the right default, and it is used everywhere else in this project. But this base class has seven subclasses, and constructor injection would mean each of them declaring and forwarding two parameters it never touches — and all seven changing again the next time a resilience concern is added.
+
+The registries are cross-cutting infrastructure, not domain collaborators. A base class with many subclasses is the recognised exception to the constructor rule.
+
+**Honest cost:** the fields cannot be `final`, and a client built with `new` in a unit test would have null registries. That is a real trade-off, accepted deliberately rather than overlooked.
+
 ---
 
 ## 11. Project Structure
@@ -1376,10 +1477,10 @@ The `client` package replaces what `repository` does in other services. Instead 
 - Docker Compose running the whole system — eleven containers, one command
 - Spring Boot Actuator on an unpublished management port, with liveness and readiness probes, so every container reports whether it can actually serve requests
 - Graceful shutdown on SIGTERM
+- Resilience4j circuit breakers and retries on all seven cross-service calls, cutting the dashboard from 9.83 s to 0.28 s when a service is down
 
 **Not yet built:**
 - Authentication and authorisation (the API is currently open)
-- A circuit breaker (Resilience4j) in front of the cross-service calls
 - A web frontend
 - Automated tests
 - Database migrations (Hibernate currently creates tables automatically, which is not safe for production)
