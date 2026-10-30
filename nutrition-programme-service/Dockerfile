@@ -1,42 +1,64 @@
+# syntax=docker/dockerfile:1.7
 # ============================================================
-#  nutrition-programme-service  --  listens on port 8086
+#  nutrition-programme-service
+#    application port : 8086
+#    management port  : 9086  (Actuator, internal only)
 # ============================================================
-# This is a two-stage build.
-#   Stage 1 compiles the project with Maven.
-#   Stage 2 copies only the finished JAR into a clean image
-#           that has just the Java runtime.
-# Result: the final image is about one third of the size and
-# contains no source code and no build tools.
+# A two-stage build. Stage 1 compiles the project with Maven.
+# Stage 2 copies only the finished JAR into a clean image that
+# has just the Java runtime, so the final image carries no
+# source code and no build tools.
 # ============================================================
 
 # ---------- Stage 1: build ----------
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /app
 
-# Copy only the pom first, so Docker can cache the dependency
-# download. If pom.xml has not changed since the last build,
-# Docker reuses this layer and does not download all the
-# dependencies again. This saves several minutes per build.
 COPY pom.xml .
-RUN mvn dependency:go-offline -B
-
-# Now copy the source code and build the JAR.
-# Tests are skipped because this image is for packaging.
 COPY src ./src
-RUN mvn clean package -DskipTests -B
+
+# --mount=type=cache keeps /root/.m2 on the host between builds,
+# shared by every service. The first build fills it; after that a
+# dependency is never downloaded twice, and a rebuild finishes in
+# seconds instead of three minutes.
+#
+# "mvn dependency:go-offline" used to run here, on its own layer.
+# It has been removed on purpose: it was the step that failed when
+# Maven Central dropped the connection, it never fetched quite
+# everything anyway, and the cache mount does its job better.
+RUN --mount=type=cache,target=/root/.m2,sharing=locked \
+    mvn clean package -DskipTests -B
 
 # ---------- Stage 2: run ----------
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 
-# Copy just the finished JAR out of the build stage above.
-# Everything else from stage 1 (Maven, the source code, the
-# downloaded dependency cache) is thrown away.
 COPY --from=build /app/target/*.jar app.jar
 
-# Documents which port this service listens on. The real port
-# mapping to your Windows machine happens later, in
-# docker-compose.yml.
+# 8086 serves the API.
+# 9086 serves Actuator. It is deliberately NOT published to the
+# host in docker-compose.yml, so it exists only on the private
+# Docker network -- reachable by the health check below and by
+# "docker exec", and by nobody outside.
 EXPOSE 8086
+EXPOSE 9086
+
+# Docker runs this command to decide whether the container is
+# healthy. It asks the readiness probe, which reports DOWN when
+# the service cannot actually serve requests -- not merely whether
+# the process still exists.
+#
+#   --start-period=60s  grace period while Spring Boot starts.
+#                       Failures during it do not count against
+#                       --retries, so a slow start is not a failure.
+#   --interval=15s      how often to check once running
+#   --timeout=3s        a check that hangs this long counts as failed
+#   --retries=5         consecutive failures before "unhealthy"
+#
+# "curl -f" exits non-zero on any HTTP error status, which is the
+# signal Docker reads. Inside a container, localhost means this
+# container, so this never leaves it.
+HEALTHCHECK --interval=15s --timeout=3s --start-period=60s --retries=5 \
+    CMD curl -fsS http://localhost:9086/actuator/health/readiness || exit 1
 
 ENTRYPOINT ["java", "-jar", "app.jar"]

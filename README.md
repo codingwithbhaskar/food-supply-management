@@ -357,6 +357,7 @@ Builds reports by calling the other seven services. It has **no database of its 
 | Testing | Postman | Manual API testing |
 | Containers | Docker | Packaging each service into an image that runs anywhere |
 | Orchestration | Docker Compose | Starting all eleven containers together on one network |
+| Health & Monitoring | Spring Boot Actuator | Reports whether a service can actually serve requests |
 
 ---
 
@@ -569,7 +570,41 @@ A service cannot start before its database is ready. The compose file handles th
 
 PostgreSQL has a health check that runs `pg_isready` every ten seconds. The seven data services wait until it passes. Without this they would start too early, fail to connect, and crash in a loop — producing a confusing pile of logs where the real cause is buried.
 
-Eureka needs no health check. A service that cannot reach Eureka logs a warning and retries on its next heartbeat, so it catches up on its own.
+Eureka is deliberately left on `condition: service_started`, not `service_healthy`. A service that cannot reach Eureka logs a warning and retries on its next heartbeat, so it catches up on its own. Waiting for Eureka to be fully healthy would add roughly ninety seconds to every startup in exchange for a guarantee the retry logic already provides.
+
+Those two cases look nearly identical in YAML and behave completely differently. A service genuinely cannot function without its database and will crash-loop; it can function perfectly well while the registry is briefly absent.
+
+### Health Checks
+
+Every service carries a `HEALTHCHECK` in its own Dockerfile:
+
+```dockerfile
+HEALTHCHECK --interval=15s --timeout=3s --start-period=60s --retries=5 \
+    CMD curl -fsS http://localhost:9081/actuator/health/readiness || exit 1
+```
+
+It lives in the Dockerfile rather than in `docker-compose.yml` so the image knows how to check itself — `docker run` on it alone reports health, with no orchestration file involved. Compose picks it up automatically.
+
+`--start-period=60s` is the number that matters. Spring Boot takes twenty to thirty seconds to come up, and failures during the start period do not count toward `--retries`. Without it, a slow start would be mistaken for a failure.
+
+This is why `docker compose ps` now shows `(healthy)` or `(unhealthy)` for all eleven containers instead of only PostgreSQL, and why this command became useful:
+
+```bash
+docker compose up -d --wait
+```
+
+`--wait` blocks until every container reports healthy and exits non-zero if any does not. It is how a CI pipeline verifies a stack actually came up rather than merely launched.
+
+One caveat: `restart: unless-stopped` does **not** restart a container that turns unhealthy. Docker marks it and leaves it running. Acting on an unhealthy container is an orchestrator's job, and is one of the things Kubernetes does that Compose does not.
+
+**To see it work**, stop the database and wait ninety seconds:
+
+```bash
+docker compose stop postgres
+docker compose ps -a
+```
+
+The seven data services turn `unhealthy`. Eureka, the Gateway and reporting stay `healthy` — they have no database, so they are correctly unaffected. Start PostgreSQL again and all seven recover on their own within a minute, with no restarts.
 
 ### The `init-db.sql` File
 
@@ -617,6 +652,10 @@ Name it something like "Docker PG 18" so you do not confuse it with your own ins
 | Code changes have no effect | The container is still running the old image | `docker compose up -d --build <service>` |
 | `repo.maven.apache.org:443 failed to respond` during build | Maven Central dropped the connection mid-download | Run the build again. Docker keeps the layers that already succeeded |
 | Databases are empty after editing `init-db.sql` | That script only runs on a brand-new volume | `docker compose down -v`, then `docker compose up -d` |
+| A container shows `(unhealthy)` | Its readiness probe is failing | `docker exec <container> curl -s http://localhost:<management-port>/actuator/health` names the failing component |
+| A service is `(healthy)` but its database is down | The readiness group is missing `db` | Add `management.endpoint.health.group.readiness.include=readinessState,db`, then rebuild that image |
+| A build fails on one random service with Maven resolution errors | Ten parallel builds writing one shared Maven cache | Use `sharing=locked` on the cache mount, or build one service at a time |
+| `/actuator/health/readiness` returns only `{"status":"UP"}` | Health groups have their own `show-details`, which defaults to `never` | Expected. Use `/actuator/health` to see the components |
 
 ---
 
@@ -1146,6 +1185,103 @@ Spring Boot reads environment variables with a higher priority than properties f
 
 This is the standard approach for containerised Spring applications, and it is the same mechanism you would later use to inject real secrets from a secrets manager instead of storing them in a file.
 
+### Actuator on a Separate, Unpublished Port
+
+**What was done:** Every service runs its Actuator endpoints on a second port — 9080 to 9088, and 9761 for Eureka — mirroring its application port. None of those ports appear in `docker-compose.yml`, so they exist only on the private Docker network.
+
+**Why:** Health, diagnostics and metrics are for operators, not for API clients. Splitting them onto their own port means they can be firewalled separately and can never be reached from outside, and it also removes any chance of the Gateway accidentally routing `/actuator/**` through to a service.
+
+You can verify the isolation. From inside the network it answers:
+
+```bash
+docker exec foodlink-food-item curl -s http://localhost:9081/actuator/health
+```
+
+From Windows it does not:
+
+```bash
+curl http://localhost:9081/actuator/health
+# Failed to connect to localhost:9081 - Could not connect to server
+```
+
+### Exposing Only `health` and `info`
+
+**What was done:**
+
+```properties
+management.endpoints.web.exposure.include=health,info
+```
+
+**Why:** Most guides show `include=*`. That is a serious hole. It serves `/actuator/env`, which prints every configuration property the application holds — **including `spring.datasource.password` in plain text**. It also serves `/actuator/heapdump`, which hands anyone a complete memory dump of the running process.
+
+Two endpoints are exposed and the rest return 404. Even on an internal port, there is no reason to serve things nothing asks for.
+
+`management.endpoint.health.show-details=always` is set, which would normally be too revealing. It is acceptable here only because the port is unpublished. If that port were ever exposed, this would have to become `when-authorized`.
+
+### Liveness and Readiness as Separate Probes
+
+**What was done:**
+
+```properties
+management.endpoint.health.probes.enabled=true
+management.endpoint.health.group.readiness.include=readinessState,db
+```
+
+The second line is on the seven data services only.
+
+**Why:** Spring Boot creates two health groups:
+
+- `/actuator/health/liveness` — is this process broken beyond recovery? If it fails, restart the container.
+- `/actuator/health/readiness` — can this service accept traffic right now? If it fails, stop routing to it, but do not restart it.
+
+The distinction is the point. A service whose database is briefly unreachable is **not ready**, but restarting it will not help — it comes back and still finds no database. Treating the two as one is how a short outage becomes a crash loop.
+
+**A detail that is easy to miss:** `probes.enabled=true` creates the groups, but by default `readiness` contains only `readinessState`, which is an application-lifecycle flag that knows nothing about the database. Without the second line, a service with a dead database still reports `readiness: UP`. The line adds `db`, so the probe opens a real connection.
+
+Eureka is deliberately **not** in the readiness group. A service can still answer direct requests while the registry is down, and including it would mark all nine services unhealthy the moment Eureka restarted.
+
+The liveness group is left at its default for the same reason stated above: liveness failing means "restart me", and a database outage is not something a restart fixes.
+
+### Reporting Real Health to Eureka
+
+**What was done:**
+
+```properties
+eureka.client.healthcheck.enabled=true
+```
+
+**Why:** By default a service tells Eureka it is `UP` as long as its heartbeat thread is running — even when its database is unreachable and every request it receives will fail. With this enabled, the registry reports the actual Actuator health status instead.
+
+The Gateway then stops routing to a service that cannot serve, and `reporting-service`'s graceful degradation gets accurate information rather than optimistic information.
+
+### Graceful Shutdown
+
+**What was done:**
+
+```properties
+server.shutdown=graceful
+spring.lifecycle.timeout-per-shutdown-phase=20s
+```
+
+**Why:** `docker compose stop` sends `SIGTERM`. Without this, Tomcat dies immediately and any request being processed is dropped — a half-written distribution record, a procurement order that never saved. With it, the server stops accepting new requests, finishes what is in flight, and then exits.
+
+Two lines, and it is the difference between a demo and something that could hold real data.
+
+### A Locked Maven Cache in the Build
+
+**What was done:**
+
+```dockerfile
+RUN --mount=type=cache,target=/root/.m2,sharing=locked \
+    mvn clean package -DskipTests -B
+```
+
+**Why:** `docker compose build` builds all ten services in parallel by default. Cache mounts default to `sharing=shared`, which lets all ten Maven processes write to the same local repository simultaneously — and that reliably corrupts artifacts mid-download. The symptom is a build failing on one random service with resolution errors that make no sense.
+
+`sharing=locked` makes the builds queue for the cache instead. It costs nothing in practice: the first build fills the cache and the nine after it read from it, which is faster overall than ten builds downloading everything at once and competing for the same disk.
+
+This matters for anyone cloning the repository, since `docker compose up --build` is the documented way to start it.
+
 ---
 
 ## 11. Project Structure
@@ -1238,6 +1374,8 @@ The `client` package replaces what `repository` does in other services. Instead 
 - API Gateway routing all services through one port
 - A Dockerfile for every service, building images of 157–185 MB
 - Docker Compose running the whole system — eleven containers, one command
+- Spring Boot Actuator on an unpublished management port, with liveness and readiness probes, so every container reports whether it can actually serve requests
+- Graceful shutdown on SIGTERM
 
 **Not yet built:**
 - Authentication and authorisation (the API is currently open)
@@ -1245,4 +1383,3 @@ The `client` package replaces what `repository` does in other services. Instead 
 - A web frontend
 - Automated tests
 - Database migrations (Hibernate currently creates tables automatically, which is not safe for production)
-- Health check endpoints (Spring Boot Actuator), which would let Compose wait for each service the way it waits for PostgreSQL

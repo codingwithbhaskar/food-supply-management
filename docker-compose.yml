@@ -51,7 +51,7 @@ services:
       # A named volume. Your data lives here and survives
       # `docker compose down` and container restarts. It is
       # deleted only by `docker compose down -v`.
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
 
       # The init script. :ro means read-only.
       - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
@@ -75,6 +75,7 @@ services:
   # ==========================================================
   eureka-server:
     image: foodlink/eureka-server:1.0
+    build: ./eureka-server
     container_name: foodlink-eureka
     ports:
       # Needed so you can open the dashboard at
@@ -94,6 +95,7 @@ services:
   # ----------------------------------------------------------
   food-item-service:
     image: foodlink/food-item-service:1.0
+    build: ./food-item-service
     container_name: foodlink-food-item
     ports:
       - "8081:8081"
@@ -123,6 +125,7 @@ services:
   # ----------------------------------------------------------
   beneficiary-service:
     image: foodlink/beneficiary-service:1.0
+    build: ./beneficiary-service
     container_name: foodlink-beneficiary
     ports:
       - "8082:8082"
@@ -152,6 +155,7 @@ services:
   # ----------------------------------------------------------
   inventory-service:
     image: foodlink/inventory-service:1.0
+    build: ./inventory-service
     container_name: foodlink-inventory
     ports:
       - "8083:8083"
@@ -181,6 +185,7 @@ services:
   # ----------------------------------------------------------
   distribution-service:
     image: foodlink/distribution-service:1.0
+    build: ./distribution-service
     container_name: foodlink-distribution
     ports:
       - "8084:8084"
@@ -210,6 +215,7 @@ services:
   # ----------------------------------------------------------
   procurement-service:
     image: foodlink/procurement-service:1.0
+    build: ./procurement-service
     container_name: foodlink-procurement
     ports:
       - "8085:8085"
@@ -239,6 +245,7 @@ services:
   # ----------------------------------------------------------
   nutrition-programme-service:
     image: foodlink/nutrition-programme-service:1.0
+    build: ./nutrition-programme-service
     container_name: foodlink-nutrition
     ports:
       - "8086:8086"
@@ -268,6 +275,7 @@ services:
   # ----------------------------------------------------------
   quality-wastage-service:
     image: foodlink/quality-wastage-service:1.0
+    build: ./quality-wastage-service
     container_name: foodlink-quality-wastage
     ports:
       - "8087:8087"
@@ -300,6 +308,7 @@ services:
   # ----------------------------------------------------------
   reporting-service:
     image: foodlink/reporting-service:1.0
+    build: ./reporting-service
     container_name: foodlink-reporting
     ports:
       - "8088:8088"
@@ -321,6 +330,7 @@ services:
   # ----------------------------------------------------------
   api-gateway:
     image: foodlink/api-gateway:1.0
+    build: ./api-gateway
     container_name: foodlink-gateway
     ports:
       - "8080:8080"
