@@ -48,7 +48,7 @@ EXPOSE 9087
 # the service cannot actually serve requests -- not merely whether
 # the process still exists.
 #
-#   --start-period=60s  grace period while Spring Boot starts.
+#   --start-period=120s grace while Spring Boot starts. Eleven JVMs
 #                       Failures during it do not count against
 #                       --retries, so a slow start is not a failure.
 #   --interval=15s      how often to check once running
@@ -58,7 +58,7 @@ EXPOSE 9087
 # "curl -f" exits non-zero on any HTTP error status, which is the
 # signal Docker reads. Inside a container, localhost means this
 # container, so this never leaves it.
-HEALTHCHECK --interval=15s --timeout=3s --start-period=60s --retries=5 \
+HEALTHCHECK --interval=15s --timeout=3s --start-period=120s --retries=5 \
     CMD curl -fsS http://localhost:9087/actuator/health/readiness || exit 1
 
 ENTRYPOINT ["java", "-jar", "app.jar"]

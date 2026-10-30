@@ -389,6 +389,7 @@ Builds reports by calling the other seven services. It has **no database of its 
 | Orchestration | Docker Compose | Starting all eleven containers together on one network |
 | Health & Monitoring | Spring Boot Actuator | Reports whether a service can actually serve requests |
 | Fault Tolerance | Resilience4j | Circuit breakers and retries around cross-service calls |
+| Database Migrations | Flyway | The schema is version-controlled SQL, not inferred by Hibernate |
 
 ---
 
@@ -687,6 +688,11 @@ Name it something like "Docker PG 18" so you do not confuse it with your own ins
 | A service is `(healthy)` but its database is down | The readiness group is missing `db` | Add `management.endpoint.health.group.readiness.include=readinessState,db`, then rebuild that image |
 | A build fails on one random service with Maven resolution errors | Ten parallel builds writing one shared Maven cache | Use `sharing=locked` on the cache mount, or build one service at a time |
 | `/actuator/health/readiness` returns only `{"status":"UP"}` | Health groups have their own `show-details`, which defaults to `never` | Expected. Use `/actuator/health` to see the components |
+| `Schema validation: missing table [x]` | Flyway did not run, so there is nothing for Hibernate to validate | Check the logs for a Flyway banner. No banner at all means the auto-configuration module is missing — use `spring-boot-starter-flyway`, not `flyway-core` |
+| Flyway prints nothing at all, no error | On Spring Boot 4, `flyway-core` alone does not wire Flyway into Spring | Replace it with `org.springframework.boot:spring-boot-starter-flyway` |
+| `Validate failed: Migration checksum mismatch` | An already-applied migration file was edited | Revert the edit and put the change in a new `V2__` file. Migrations are append-only |
+| `Unsupported Database: PostgreSQL` | Flyway 10+ keeps each engine in its own module | Add `org.flywaydb:flyway-database-postgresql` |
+| Containers marked unhealthy on a slow machine | Eleven JVMs starting at once; context init alone can take 48s | Raise `--start-period` in the Dockerfile. It only delays declaring failure, never success |
 
 ---
 
@@ -808,7 +814,17 @@ cd reporting-service          && ./mvnw spring-boot:run
 
 **If you are using IntelliJ:** open each service folder as a separate project window and click the green Run button on the `...Application` class. This is usually easier than eight terminals.
 
-The first time each service starts, Hibernate will create its tables automatically. You can check in pgAdmin under `food_supply_db` → Schemas → public → Tables.
+The first time each service starts, **Flyway** creates its tables by running `src/main/resources/db/migration/V1__initial_schema.sql`. Hibernate creates nothing — it is set to `validate` and only checks that the entity classes match what Flyway built.
+
+Watch for these lines in the startup log:
+
+```
+FlywayExecutor : Database: jdbc:postgresql://localhost:5432/food_item_db
+DbMigrate      : Migrating schema "public" to version "1 - initial schema"
+DbMigrate      : Successfully applied 1 migration to schema "public", now at version v1
+```
+
+Check in pgAdmin under each service's own database → Schemas → public → Tables. Alongside your tables you will find `flyway_schema_history`, which is how Flyway remembers what it has already run.
 
 #### 3.3 — Start the API Gateway last
 
@@ -1383,6 +1399,66 @@ The registries are cross-cutting infrastructure, not domain collaborators. A bas
 
 **Honest cost:** the fields cannot be `final`, and a client built with `new` in a unit test would have null registries. That is a real trade-off, accepted deliberately rather than overlooked.
 
+### Flyway Owns the Schema, Hibernate Only Validates
+
+**What was done:** every data service has `src/main/resources/db/migration/V1__initial_schema.sql`, and `spring.jpa.hibernate.ddl-auto` changed from `update` to `validate`.
+
+**Why `update` had to go.** Three reasons, and the first one already cost real time on this project:
+
+1. **Hibernate only adds; it never removes.** When `benificiaries` was misspelled and corrected, Hibernate created the new column and left the old `benificiary_id NOT NULL` behind. Every insert then failed with a not-null violation, and the only fix was to drop the table. That worked because the data was disposable. On a real database it would not have been.
+
+2. **No record of what changed, or when.** The schema lived only in the entity classes and whatever Hibernate had done to the database at some point in the past. Nobody could tell whether two environments matched.
+
+3. **It mutates live data.** `update` lets Hibernate decide, at startup, how to alter tables holding real records. That is not something to run in production.
+
+**What `validate` does instead:** Hibernate creates and alters nothing. At startup it compares the entity classes against the real tables and refuses to start if they disagree, naming the table and column. A mistyped field now fails in two seconds with a clear message, rather than silently at the first failed insert.
+
+This was not theoretical. The first run after the switch failed with `Schema validation: missing table [food_items]` — Flyway had not run, and `validate` said so immediately. Under `update` the table would simply have been created and the real problem hidden.
+
+### V1 Was Captured From the Database, Not Written From Memory
+
+**What was done:** `pg_dump --schema-only` on each of the seven databases, then rewritten as readable DDL and checked against the original.
+
+**Why:** Only the database knows exactly what Hibernate produced — every column type, every nullability, the CHECK constraints the enums generated, the identity sequences. Writing `V1` from the entity classes would have looked right and drifted in small ways, and `validate` would then refuse to start.
+
+The result was verified before being committed: all seven migrations were run on a real PostgreSQL server and the outcome compared against the dump. **101 columns matched on name, type, length and nullability; 16 CHECK constraints, 3 UNIQUE and 9 primary keys all matched.**
+
+The one deliberate difference is naming. Hibernate called a unique constraint `ukp3n4q9vicw6fmy9h0cnkj67cb`; the migration calls it `uk_food_items_name`. Constraint names do not affect `validate`, which checks only tables, columns and types — so the rename is free, and the next person to read a constraint-violation error gets a message that means something.
+
+### A Clean Start Instead of `baseline-on-migrate`
+
+**What was done:** the volume was deleted and Flyway built all seven schemas from nothing.
+
+**Why:** Flyway offers `spring.flyway.baseline-on-migrate=true`, which records an existing schema as "version 1 already applied" and never runs `V1`. That is the correct option when adopting Flyway on a production database you cannot wipe.
+
+It is the wrong option here. With `baseline-on-migrate`, `V1` would sit in the repository having never run, and the first person to clone the project would discover it was broken. The data was disposable, so the migration was tested the only way that proves anything: on an empty database.
+
+### Migrations Are Append-Only
+
+**What was done:** nothing yet, but it is the rule this setup establishes.
+
+Flyway stores a checksum of every migration it applies. Editing `V1__initial_schema.sql` after it has run makes Flyway refuse to start, reporting a checksum mismatch. That is the feature, not an obstacle: it guarantees the file in the repository is the file that ran.
+
+Schema changes therefore go in `V2__`, `V3__` and so on. To add an index, write `V2__add_lookup_indexes.sql`; to add a foreign key between `programme_enrollments` and `nutrition_programmes`, write `V3__add_enrollment_fk.sql`. The migration folder becomes a history of the schema, in order, in git.
+
+### On Spring Boot 4, Add the Technology Starter — Not the Raw Library
+
+**What happened:** `flyway-core` and `flyway-database-postgresql` were added, the migrations were in the jar, the configuration was correct — and Flyway never ran. **No error, no banner, no log line at all.** The only symptom was Hibernate reporting a missing table.
+
+**Why:** Spring Boot 4 split auto-configuration out of `spring-boot-autoconfigure` into per-technology modules. `flyway-core` puts the library on the classpath, but nothing wires it into Spring, so Flyway is simply never invoked. The fix is `org.springframework.boot:spring-boot-starter-flyway`, which brings the auto-configuration module with it.
+
+This is the third time the same restructuring bit this project:
+
+| Spring Boot 3 | Spring Boot 4 |
+|---|---|
+| `spring-boot-starter-web` | `spring-boot-starter-webmvc` |
+| `spring-boot-starter-aop` | `spring-boot-starter-aspectj` |
+| `flyway-core` alone was enough | `spring-boot-starter-flyway` required |
+
+The first two fail loudly at build time. The third fails **silently at runtime**, which is far worse. The rule worth remembering: on Spring Boot 4, depend on the Spring Boot starter for a technology, not on the technology's own jar.
+
+Note also that since Flyway 10 each database engine lives in its own module, so `flyway-database-postgresql` is needed alongside the starter.
+
 ---
 
 ## 11. Project Structure
@@ -1412,13 +1488,17 @@ Every domain service follows the same layout:
 
 ```
 service-name/
-└── src/main/java/com/foodlink/service_name/
-    ├── ServiceNameApplication.java   Starts the application
-    ├── entity/                       Database tables as Java classes
-    ├── repository/                   Database access (interfaces)
-    ├── service/                      Business rules
-    ├── controller/                   HTTP endpoints
-    └── exception/                    Error handling
+├── src/main/java/com/foodlink/service_name/
+│   ├── ServiceNameApplication.java   Starts the application
+│   ├── entity/                       Database tables as Java classes
+│   ├── repository/                   Database access (interfaces)
+│   ├── service/                      Business rules
+│   ├── controller/                   HTTP endpoints
+│   └── exception/                    Error handling
+└── src/main/resources/
+    ├── application.properties
+    └── db/migration/
+        └── V1__initial_schema.sql    The schema, as versioned SQL
 ```
 
 **How a request flows through the layers:**
@@ -1478,9 +1558,9 @@ The `client` package replaces what `repository` does in other services. Instead 
 - Spring Boot Actuator on an unpublished management port, with liveness and readiness probes, so every container reports whether it can actually serve requests
 - Graceful shutdown on SIGTERM
 - Resilience4j circuit breakers and retries on all seven cross-service calls, cutting the dashboard from 9.83 s to 0.28 s when a service is down
+- Flyway migrations owning every schema, with Hibernate set to `validate` so it creates nothing and refuses to start on a mismatch
 
 **Not yet built:**
 - Authentication and authorisation (the API is currently open)
 - A web frontend
 - Automated tests
-- Database migrations (Hibernate currently creates tables automatically, which is not safe for production)
