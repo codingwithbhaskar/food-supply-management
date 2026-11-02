@@ -139,6 +139,15 @@ quality-wastage-service     →  quality_wastage_db
 reporting-service           →  (no database — reads from the others over HTTP)
 ```
 
+Two services call another service over HTTP, and the difference between them matters:
+
+```
+reporting-service     ──→  all seven domain services   (reads only)
+distribution-service  ──→  inventory-service           (writes: moves stock)
+```
+
+A read that fails can be worked around — reporting returns what it has and marks the rest unavailable. A write that fails cannot be fudged, because the two services would then disagree about how much food exists. The two calls are therefore handled on opposite principles: reporting degrades and carries on, distribution refuses to proceed. Both are covered in Design Decisions.
+
 ### How a Request Travels
 
 Let us follow one request from start to finish.
@@ -208,6 +217,26 @@ Notice three things:
 3. `unavailableServices` tells you exactly which service was down
 
 The difference between null and zero matters a lot. A dashboard showing "Total Stock: 0" when the service was simply offline would cause real panic.
+
+### When the Missing Service Is Needed for a Write
+
+Degrading gracefully is the right answer for a report. It is the wrong answer for a dispatch.
+
+Dispatching a distribution has to deduct stock from `inventory-service`. If that service is unreachable there are only two options: change the status anyway and let the two services disagree about how much food exists, or refuse. This project refuses.
+
+```json
+{
+  "status": 503,
+  "error": "Service Unavailable",
+  "unavailableService": "inventory-service",
+  "message": "Stock could not be adjusted because inventory-service could not be reached, so the status was left unchanged. Try again.",
+  "timestamp": "2026-11-03T00:21:29"
+}
+```
+
+The distribution stays `PLANNED`. Nothing was half-applied, and retrying once the service is back produces the correct result. Measured with `inventory-service` stopped: the call fails in under 400 ms, and everything in `distribution-service` that does not need stock — listing, creating, updating, cancelling — keeps working normally.
+
+This is the general rule worth taking away: **a read can degrade, a write cannot.** Reporting is allowed to return a partial answer because a missing number is obvious and harmless. A write that half-happens is neither.
 
 ### The Circuit Breaker
 
@@ -318,6 +347,9 @@ PLANNED ──→ DISPATCHED ──→ DELIVERED  (finished)
 - Once a record is `DELIVERED` or `CANCELLED`, it cannot be edited. History should not be rewritten
 - The delivery date is stamped automatically when the status becomes `DELIVERED`
 - Both planned date and actual date are stored, so delays can be measured
+- **Dispatching moves real stock.** `DISPATCHED` deducts the quantity from the batch in `inventory-service`; `FAILED` puts it back. `DELIVERED` moves nothing, because the food already left the warehouse at dispatch
+- A dispatch is refused — and the status left alone — if no batch is named, the batch is short of stock, the batch is quarantined or expired, or `inventory-service` cannot be reached
+- A `DISPATCHED` record cannot be deleted. Its stock is already outside the warehouse, so the dispatch has to be resolved as `DELIVERED` or `FAILED` first
 
 #### `procurement-service` (Port 8085)
 
@@ -1022,6 +1054,15 @@ Note that `dailyCalorieRequirement`, `eligibilityStatus`, and `registrationDate`
 
 **Status values:** `PLANNED`, `DISPATCHED`, `DELIVERED`, `CANCELLED`, `FAILED`
 
+**Moving to `DISPATCHED` changes stock in `inventory-service`.** The quantity is deducted from the batch named by `inventoryId`; moving to `FAILED` returns it. The status only changes if the stock movement succeeded, so these are the cases where the transition is refused:
+
+| Situation | Response |
+|---|---|
+| `inventoryId` is not set on the record | 400 — the batch must be named before dispatch |
+| Batch has less stock than the distribution needs | 409 — with the available quantity in the message |
+| Batch is quarantined, or expired | 409 — stock cannot be issued from it |
+| `inventory-service` unreachable | 503 — status unchanged, safe to retry |
+
 ### Procurements
 
 | Method | Endpoint | Description |
@@ -1082,13 +1123,22 @@ Note that `dailyCalorieRequirement`, `eligibilityStatus`, and `registrationDate`
 
 ### Error Responses
 
-All services return errors in the same format.
+Every error from every service carries a JSON body with `timestamp`, `status` and `error`. Field-level validation adds `fieldErrors`; everything else adds a single `message`.
 
-**Validation failure (400):**
+| Status | Meaning | When |
+|---|---|---|
+| 400 | `Validation Failed` | A field in the request body broke a constraint. Carries `fieldErrors` |
+| 400 | `Bad Request` | A business rule said no, or a value in the URL could not be parsed |
+| 404 | `Not Found` | No record with that id |
+| 405 | `Method Not Allowed` | Wrong HTTP verb for a real URL |
+| 409 | `Conflict` | The request clashes with data that already exists |
+| 503 | `Service Unavailable` | A service this call depends on could not be reached |
+
+**Field validation (400)** — one entry per bad field, so a form can highlight all of them at once:
 
 ```json
 {
-  "timestamp": "2026-10-25T12:00:00",
+  "timestamp": "2026-11-03T00:00:00",
   "status": 400,
   "error": "Validation Failed",
   "fieldErrors": {
@@ -1098,18 +1148,63 @@ All services return errors in the same format.
 }
 ```
 
-**Business rule violation (400):**
+**Business rule (400)** — the request was well formed, the domain refused it:
 
 ```json
 {
-  "timestamp": "2026-10-25T12:00:00",
+  "timestamp": "2026-11-03T00:00:00",
   "status": 400,
   "error": "Bad Request",
-  "message": "Insufficient stock. Available: 5.0, requested reduction: 100.0"
+  "message": "Invalid status transition: DELIVERED -> PLANNED. Allowed from DELIVERED: none (terminal state)"
 }
 ```
 
-**Not found (404):** empty body.
+**Unparseable value in the URL (400)** — the message names the parameter and lists what is accepted, rather than leaking the Java type that failed to convert:
+
+```json
+{
+  "timestamp": "2026-11-03T00:00:00",
+  "status": 400,
+  "error": "Bad Request",
+  "message": "Invalid value 'JUNK' for parameter 'status': must be one of PLANNED, DISPATCHED, DELIVERED, CANCELLED, FAILED"
+}
+```
+
+**Not found (404)** — carries a body naming the resource and the id:
+
+```json
+{
+  "timestamp": "2026-11-03T00:00:00",
+  "status": 404,
+  "error": "Not Found",
+  "message": "Food item not found with id: 999"
+}
+```
+
+**Conflict (409)** — a duplicate, or a database constraint that refuses the write:
+
+```json
+{
+  "timestamp": "2026-11-03T00:00:00",
+  "status": 409,
+  "error": "Conflict",
+  "message": "Food item already exists with name: Wheat Flour"
+}
+```
+
+**Dependency unavailable (503)** — only from calls that need another service, and the request changed nothing:
+
+```json
+{
+  "timestamp": "2026-11-03T00:00:00",
+  "status": 503,
+  "error": "Service Unavailable",
+  "unavailableService": "inventory-service",
+  "message": "Stock could not be adjusted because inventory-service could not be reached, so the status was left unchanged. Try again."
+}
+```
+
+No error body contains a class name, a SQL fragment, a constraint name or a stack frame. That is checked deliberately: a message like `No enum constant com.foodlink.inventory_service.entity.StockStatus.JUNK` tells an attacker the package layout and tells a client nothing useful.
 
 ---
 
@@ -1208,6 +1303,8 @@ Entities stay as normal classes, because JPA requires a no-argument constructor 
 **What was done:** Every service has a `GlobalExceptionHandler` that turns exceptions into clean, consistent JSON.
 
 **Why:** Without it, a validation failure returns Spring's default error format, and a business rule violation would surface as a confusing 500 Internal Server Error — wrongly suggesting a server bug rather than a client mistake. Consistent error shapes also mean any client can parse them the same way.
+
+**What this took to get right:** the handler was written early and looked finished, but four separate rounds of testing each found a case it did not cover — an empty 404, an unparseable URL value mapped to the wrong code, a database constraint arriving as a 500, and a load-balancer error escaping a client's catch blocks. Each is documented separately below. The lesson is that an exception handler is only as good as the list of exceptions someone thought to try, which is an argument for tests rather than for more careful writing.
 
 ### Eureka for Service Discovery
 
@@ -1458,11 +1555,21 @@ It is the wrong option here. With `baseline-on-migrate`, `V1` would sit in the r
 
 ### Migrations Are Append-Only
 
-**What was done:** nothing yet, but it is the rule this setup establishes.
-
 Flyway stores a checksum of every migration it applies. Editing `V1__initial_schema.sql` after it has run makes Flyway refuse to start, reporting a checksum mismatch. That is the feature, not an obstacle: it guarantees the file in the repository is the file that ran.
 
-Schema changes therefore go in `V2__`, `V3__` and so on. To add an index, write `V2__add_lookup_indexes.sql`; to add a foreign key between `programme_enrollments` and `nutrition_programmes`, write `V3__add_enrollment_fk.sql`. The migration folder becomes a history of the schema, in order, in git.
+Schema changes therefore go in `V2__`, `V3__` and so on. Every service now has a `V2`, adding the indexes its queries need, and two of them add a foreign key as well:
+
+```
+food-item-service            V2__add_indexes.sql
+beneficiary-service          V2__add_indexes.sql
+inventory-service            V2__add_indexes.sql
+distribution-service         V2__add_indexes.sql
+procurement-service          V2__add_indexes.sql
+nutrition-programme-service  V2__add_indexes_and_enrollment_fk.sql
+quality-wastage-service      V2__add_indexes_and_wastage_fk.sql
+```
+
+The migration folder is now a history of the schema, in order, in git — which is the whole point of the rule.
 
 ### On Spring Boot 4, Add the Technology Starter — Not the Raw Library
 
@@ -1521,6 +1628,165 @@ The lesson generalises. An aggregate that silently filters needs a name that adm
 A bare `[]` was also ambiguous in a way this project is careful to avoid elsewhere: it could mean "no alerts" or "we never managed to look". `alerts` is now `null` when the data could not be fetched and `[]` when there genuinely are none, matching the null convention used throughout the reporting service.
 
 Worth noting how it was found. Every endpoint returned 200 in the happy path, including this one. The gap only appeared when a service was deliberately stopped — which is the argument for testing failure states rather than only success.
+
+### A 404 Must Carry a Body
+
+**What was done:** controllers no longer return `ResponseEntity.notFound().build()`. Each service has a `ResourceNotFoundException`, thrown with a message naming the resource and the id, which `GlobalExceptionHandler` turns into a 404 with the standard body.
+
+**Why:** `notFound().build()` produces a 404 with `Content-Length: 0`. It never reaches the exception handler, so a client received structured JSON for every error *except the most common one* and had to special-case it. There were 29 of these calls across nine controllers.
+
+**Honest note:** this was found by reading the code, not by testing. Every test asserted the status code, and the status code was correct — 404 was right, the empty body was the defect. A test that only checks `assertEquals(404, status)` would never have caught it.
+
+### A Bad Value in a URL Is a 400, Not a 409
+
+**What was done:** every service handles `MethodArgumentTypeMismatchException` and answers 400 with a message naming the parameter and the accepted values.
+
+**Why:** Spring raises this before the controller runs, when it cannot convert a path or query value — an unknown enum constant, a non-numeric id, a malformed date. With no handler for it, Spring fell back to the exception's *cause*, which is an `IllegalArgumentException`. Two services mapped that to **409 Conflict**, so `GET /api/food-items/category/JUNK` returned a conflict, and all seven leaked the message `No enum constant com.foodlink.fooditemservice.entity.FoodCategory.JUNK` — a package path handed to an unauthenticated caller.
+
+### A Duplicate Is a Conflict, Not Bad Input
+
+**What was done:** duplicate checks throw a dedicated `DuplicateResourceException` mapped to 409. `IllegalArgumentException` now means 400 everywhere.
+
+**Why:** `food-item-service` and `beneficiary-service` mapped every `IllegalArgumentException` to 409, because their only use of it was a duplicate check. That made every other bad argument a conflict too. The other five services mapped it to 400, which made a duplicate programme name a 400 while a duplicate food name was a 409 — the same situation answered two different ways depending on which service you asked.
+
+Separating the exception types fixed both halves at once: a duplicate is genuinely a conflict with stored data, and everything else is genuinely bad input.
+
+### A Database Constraint Must Never Surface as a 500
+
+**What was done:** all seven data services map `DataIntegrityViolationException` to 409, with a deliberately generic message.
+
+**Why:** renaming a food item onto a name that already existed returned **500**. The service only checked for duplicates when *creating*, so an update reached the database, hit `uk_food_items_name`, and the resulting exception had no handler.
+
+Two layers now cover it. The service checks first, excluding the row being updated, and gives a precise message. This handler catches anything the checks miss — a race between two simultaneous requests, or a constraint nobody wrote a check for — so a database rule can never again appear as a server fault.
+
+The message stays generic (`The request conflicts with existing data or a database constraint`) on purpose. The driver's own text names tables, columns and constraints, and none of that should leave the service.
+
+### Update Must Enforce Every Rule Create Enforces
+
+**What was done:** each update method now applies the rules its create method applies.
+
+**Why:** this was a pattern, not a single bug. Six services validated carefully on create and then skipped those rules on update, so the API refused data on the way in and accepted the same data on the way through:
+
+| Service | Rule enforced on create, skipped on update |
+|---|---|
+| procurement | Expected delivery date cannot precede the order date |
+| distribution | Planned date cannot be in the past |
+| quality-wastage | Inspection date cannot be in the future |
+| quality-wastage | Wastage cannot exceed the quantity inspected |
+| nutrition-programme | End date cannot precede the start date |
+| inventory | `minStockLevel` and `receivedDate` get defaults when omitted |
+
+The underlying cause is that create and update were written at different times and the rules live in the create method rather than in one place both call. Extracting them into a shared `validate` method per service would be the better structure; the rules are currently duplicated in both paths, which is honest but not elegant.
+
+### An Update Rejects Fields It Cannot Apply
+
+**What was done:** a `PUT` that tries to change a field the update does not apply returns 400 naming the field. Sending the field unchanged is fine.
+
+**Why:** `updateEnrollment` only ever applied `notes`. Everything else in the body — the programme, the beneficiary, the status, both dates — was silently discarded. Moving an enrollment to a different programme returned **200 OK** and changed nothing. Distribution, procurement and inspection had the same shape of problem for their status and machine-owned date fields.
+
+Silently ignoring input is worse than refusing it: the caller has no way to tell the difference between "saved" and "thrown away". Status changes have their own endpoint, so the message says which one to use:
+
+```json
+{
+  "status": 400,
+  "error": "Bad Request",
+  "message": "Field 'status' cannot be changed through this update (current value: PLANNED). Use PATCH /api/distributions/{id}/status/{newStatus} to change it."
+}
+```
+
+The comparison is against the stored value, so the ordinary `GET` then `PUT` round trip still works — only an attempted *change* fails. That detail is what makes the stricter rule safe to add to an existing API.
+
+### A Report Counts Only What Actually Happened
+
+**What was done:** the food-item report filters by status before summing — procurements must be `DELIVERED`, distributions must be `DELIVERED`, inventory must be `AVAILABLE`.
+
+**Why:** it summed every row regardless of status. A cancelled 999-unit order counted as procured. A failed delivery counted as distributed. Expired batches counted as available stock. Both percentages divide by the procured figure, so they were wrong too.
+
+It also made the system contradict itself: `stockAvailable` in the report read 110 while `inventory-service`'s own `/total-available` read 100 for the same food item, because that endpoint filters on `AVAILABLE` and the report did not. Two numbers for the same question is worse than one wrong number, because it destroys trust in both.
+
+**How it was found:** the endpoint returned 200 with the right field names in every test. Nobody had checked the arithmetic. Verifying it needed a scenario with a known answer — one batch available and one expired, one delivered order and one cancelled — and then comparing against the figure computed by hand.
+
+### Stock Moves at Dispatch, Not at Delivery
+
+**What was done:** moving a distribution to `DISPATCHED` deducts the quantity from the batch in `inventory-service`. `FAILED` returns it. `DELIVERED` moves nothing.
+
+**Why dispatch and not delivery:** stock leaves the warehouse when it is dispatched. Deducting at delivery would mean food physically in a van still counted as available to give to someone else.
+
+The state machine allows `FAILED → PLANNED`, so a record can be dispatched more than once. The two movements balance by construction: each dispatch deducts, each failure returns, so dispatch → fail → dispatch nets exactly one deduction. No extra flag is needed to prevent double-counting, which is worth noting because an "already deducted" boolean is the obvious first instinct and it would have been wrong — the goods really do leave twice.
+
+**Before this, nothing ever left inventory.** Stock figures drifted from reality the moment the system was used for anything.
+
+### The Stock Call Happens Before the Save
+
+**What was done:** `changeStatus` calls `inventory-service` first and saves the new status only if that call succeeded.
+
+**Why:** the two cannot be made atomic — they are different databases and no transaction spans them. Something has to be allowed to fail, and the order decides what the failure looks like:
+
+- **Stock first, then save:** if inventory refuses, the status never changed. Nothing to clean up.
+- **Save first, then stock:** the distribution says `DISPATCHED` while the warehouse still holds the food. Every report is now wrong.
+
+The first failure is a retry. The second is corrupt data. So the remote call goes first, and a refusal from inventory — insufficient stock, a quarantined or expired batch, an unreachable service — propagates as 409 or 503 with the status untouched.
+
+### Quarantined and Expired Stock Cannot Be Issued
+
+**What was done:** `inventory-service` refuses a negative adjustment on a `QUARANTINED` or `EXPIRED` batch. Positive adjustments are still allowed, and a positive adjustment no longer clears a quarantine hold.
+
+**Why:** a quarantine is a quality hold, and the point of a hold is that the stock cannot be given to anyone. Nothing enforced it. Worse, `adjustStock` recalculated the batch status afterwards, and `calculateStockStatus` never returns `QUARANTINED` — so adding stock to a held batch silently released the hold as a side effect.
+
+**Where the rule lives:** in `inventory-service`, not in the dispatch logic. Inventory owns the batch, so inventory decides what may be taken out of it. Putting the check in the caller would mean every future caller has to remember it, and the one that forgets is the one that issues contaminated food.
+
+### A Compensating Action Is Not a Transaction
+
+**What was done:** if the stock movement succeeds but the local save then fails, the code calls inventory again to reverse it, and logs the outcome either way.
+
+**Why it is not enough:** if the reversal *also* fails — inventory goes down in exactly that window — inventory and the distribution disagree, and only a log line records it. Nothing alerts, nothing retries, and a human has to find it.
+
+The correct fix is the **outbox pattern**: write the intended stock movement into the service's own database in the same transaction as the status change, and let a background worker deliver it, retrying until it succeeds. Nothing can be half-done because the intent and the status commit together. That also requires `inventory-service` to become idempotent, since a retrying worker must not deduct twice.
+
+It is not built, for an honest reason: it needs a table, a worker, retry with backoff and an idempotency key on the receiving side, and the failure it guards against requires two faults inside a few milliseconds of each other. The decision was to document the limit rather than add machinery that could carry its own bugs.
+
+### Why There Is No Catch-All Exception Handler
+
+**What was done:** the data services handle specific exception types. There is deliberately no `@ExceptionHandler(Exception.class)`.
+
+**Why not:** a catch-all would guarantee the standard body for every error, which sounds strictly better. It is not. Spring throws its own exceptions for ordinary HTTP situations — `HttpRequestMethodNotSupportedException` for a wrong verb, `HttpMediaTypeNotSupportedException` for a wrong content type, `NoResourceFoundException` for an unknown URL. A handler for `Exception` catches those too and would answer 500 where the correct answer is 405, 415 or 404.
+
+This is not hypothetical. `reporting-service` has a catch-all, and it is exactly why `POST /api/reports/dashboard` returned 500 instead of 405 and a mistyped URL returned 500 instead of 404, until explicit handlers were added *ahead of* it.
+
+Adding one safely to the other seven services means first adding explicit handlers for each of Spring's own exceptions, then the catch-all last. It is a worthwhile pass; it is not a one-line change, and doing it carelessly breaks working status codes.
+
+### An Index Only Where a Query Filters
+
+**What was done:** `V2` adds 32 indexes across the seven databases, each one traceable to a repository method that filters on those columns. Composite indexes are ordered equality-column-first.
+
+**Why some columns were left out**, which is the more interesting half:
+
+- **`is_active`** has no index. `findByIsActiveTrue()` matches most rows, and PostgreSQL correctly prefers a sequential scan for a predicate that unselective. An index there would be dead weight the planner ignores.
+- **`findLowStockItems`** compares two columns to each other (`quantity < min_stock_level`). No plain index can serve that, so none was added.
+- **`programme_enrollments.programme_id`** has no index of its own, because the unique constraint on `(programme_id, beneficiary_id)` already indexes it as the leading column.
+- **Case-insensitive lookups** got functional indexes on `LOWER(column)`. `uk_food_items_name` indexes `name` exactly and cannot serve `existsByNameIgnoreCase`, which is the duplicate check on every create and update.
+
+**Honest note:** at the current row counts PostgreSQL will choose a sequential scan for nearly all of these and the indexes will sit unused. They exist so the access pattern stays sound as the tables grow, and so `EXPLAIN` shows intent. Adding an index for every column is the common mistake; each one costs write throughput and storage, and the planner ignores the ones that do not help.
+
+### Foreign Keys Only Inside a Service
+
+**What was done:** `V2` adds two foreign keys — `programme_enrollments.programme_id → nutrition_programmes.id`, and `wastage_records.inspection_id → quality_inspections.id`. No others.
+
+**Why only two:** a foreign key needs both tables in the same database. These two pairs are owned by one service each, so the reference can be enforced. Every other cross-reference in this system — `food_item_id`, `beneficiary_id`, `inventory_id` — points into another service's database, where no foreign key can reach. That is the cost of database-per-service, and the reason those ids are validated in application code or not at all.
+
+**Why `RESTRICT` and not `CASCADE`:** deleting a programme that still has enrollments now fails and returns 409, rather than silently deleting the enrolment history with it. Cascade is convenient and quietly destroys audit trails.
+
+**Deploying it:** a foreign key cannot be added to a table that already contains orphan rows, so the migration will fail on startup if any exist. That is the intended behaviour — Flyway stops, the service does not start, and the data gets looked at by a person. The alternative, having the migration delete the offending rows automatically, trades a visible failure for silent data loss.
+
+### PATCH Needs a Request Factory That Supports It
+
+**What happened:** `reporting-service`'s `RestClientConfig` uses `SimpleClientHttpRequestFactory`, so the obvious move was to copy it into `distribution-service`. That would have failed on the first dispatch.
+
+`SimpleClientHttpRequestFactory` is built on `HttpURLConnection`, which cannot send a `PATCH` request at all. Reporting never hit this because it only issues `GET`s. The stock adjust endpoint is a `PATCH`.
+
+`distribution-service` therefore uses `JdkClientHttpRequestFactory`, built on the JDK's own `HttpClient`, which supports every verb and needs no extra dependency. Connect timeout goes on the `HttpClient` builder, read timeout on the factory.
+
+The general point: a working configuration copied from a service with different needs is not a safe default. The failure here would have appeared only at runtime, on the one call that mattered.
 
 ---
 
@@ -1623,8 +1889,23 @@ The `client` package replaces what `repository` does in other services. Instead 
 - Resilience4j circuit breakers and retries on all seven cross-service calls, cutting the dashboard from 9.83 s to 0.28 s when a service is down
 - Flyway migrations owning every schema, with Hibernate set to `validate` so it creates nothing and refuses to start on a mismatch
 - OpenAPI documentation generated from the code, aggregated into one Swagger UI at the Gateway covering all eight APIs
+- A consistent error contract across all eight services — 400, 404, 405, 409 and 503 each with a JSON body, and no class names, SQL or stack frames in any of them
+- Stock that actually moves: dispatching a distribution deducts from the batch in `inventory-service` and a failure returns it, with the status change refused if the stock movement cannot be made
+- `V2` migrations on every service: 32 indexes matched to the queries that filter, and foreign keys where both tables belong to the same service
+
+**Verified by hand, against the running stack:**
+- All 108 API operations exercised across happy paths, validation failures, bad URL values, illegal state transitions and missing records
+- Failure states tested by stopping a service rather than only mocking it — reporting degrades to `complete: false`, and a dispatch that needs the stopped service returns 503 with nothing half-applied
+- Arithmetic checked against scenarios with a known answer, not just field names and status codes
 
 **Not yet built:**
+- Automated tests. Everything above was verified by hand, which means it is verified *once* — the single largest gap in this project
 - Authentication and authorisation (the API is currently open)
 - A web frontend
-- Automated tests
+- CI/CD
+
+**Known limits, documented in Design Decisions:**
+- The stock reversal is a compensating action, not a transaction. The outbox pattern is the correct fix and is not built
+- No catch-all exception handler on the data services, because one would break the 405 and 415 responses until Spring's own exceptions are handled explicitly first
+- Ids that point into another service — `foodItemId`, `beneficiaryId` — are not checked for existence, so a record can reference something that is not there
+- A distribution to a beneficiary who is not `ELIGIBLE` is accepted
