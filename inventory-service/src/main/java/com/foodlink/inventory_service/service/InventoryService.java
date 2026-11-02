@@ -100,9 +100,30 @@ public class InventoryService {
                                 + ", requested reduction: " + Math.abs(adjustment));
             }
 
+            // Stock can be added to a held or expired batch (a correction, or
+            // goods coming back), but nothing may be issued out of one. The rule
+            // lives here, with the data it protects, rather than in every caller:
+            // distribution-service relies on it when dispatching.
+            if (adjustment < 0) {
+                if (existing.getStatus() == StockStatus.QUARANTINED) {
+                    throw new IllegalArgumentException(
+                            "Cannot issue stock from batch " + id + ": it is quarantined");
+                }
+                if (existing.getStatus() == StockStatus.EXPIRED) {
+                    throw new IllegalArgumentException(
+                            "Cannot issue stock from batch " + id + ": it expired on "
+                                    + existing.getExpiryDate());
+                }
+            }
+
+            boolean wasQuarantined = existing.getStatus() == StockStatus.QUARANTINED;
+
             existing.setQuantity(newQuantity);
             existing.setLastUpdatedDate(LocalDate.now());
-            existing.setStatus(calculateStockStatus(existing));
+            // calculateStockStatus never returns QUARANTINED, so recalculating
+            // unconditionally released a quality hold as a side effect of adding
+            // stock back to the batch.
+            existing.setStatus(wasQuarantined ? StockStatus.QUARANTINED : calculateStockStatus(existing));
             return inventoryRepository.save(existing);
         }).orElse(null);
     }

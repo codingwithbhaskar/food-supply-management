@@ -1,5 +1,7 @@
 package com.foodlink.distribution_service.exception;
 
+import com.foodlink.distribution_service.exception.InventoryUnavailableException;
+import com.foodlink.distribution_service.exception.StockAdjustmentRejectedException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -85,6 +87,59 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(response);
     }
 
+    /**
+     * A database constraint rejected the write -- a duplicate unique value or a
+     * broken reference. The service layer checks the known cases first and
+     * answers with a clear message; without this handler anything it missed
+     * reached the client as a bare 500.
+     *
+     * The message stays generic on purpose: the driver's text names tables,
+     * columns and constraints, which should not leave the service.
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Map<String, Object>> handleDataIntegrityViolation(DataIntegrityViolationException ex) {
+        Map<String, Object> response = new HashMap<>();
+        response.put("timestamp", LocalDateTime.now());
+        response.put("status", HttpStatus.CONFLICT.value());
+        response.put("error", "Conflict");
+        response.put("message", "The request conflicts with existing data or a database constraint");
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
+    }
+
+    /**
+     * The stock movement was refused by inventory-service, so the status change
+     * did not happen. 409 rather than 400: the request was well formed, it
+     * conflicts with the state of the batch.
+     */
+    @ExceptionHandler(StockAdjustmentRejectedException.class)
+    public ResponseEntity<Map<String, Object>> handleStockRejected(StockAdjustmentRejectedException ex) {
+        Map<String, Object> response = new HashMap<>();
+        response.put("timestamp", LocalDateTime.now());
+        response.put("status", HttpStatus.CONFLICT.value());
+        response.put("error", "Conflict");
+        response.put("message", ex.getMessage());
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
+    }
+
+    /**
+     * inventory-service was unreachable, so stock could not be moved and the
+     * distribution kept its previous status. Nothing was half-applied.
+     */
+    @ExceptionHandler(InventoryUnavailableException.class)
+    public ResponseEntity<Map<String, Object>> handleInventoryUnavailable(InventoryUnavailableException ex) {
+        Map<String, Object> response = new HashMap<>();
+        response.put("timestamp", LocalDateTime.now());
+        response.put("status", HttpStatus.SERVICE_UNAVAILABLE.value());
+        response.put("error", "Service Unavailable");
+        response.put("unavailableService", "inventory-service");
+        response.put("message", "Stock could not be adjusted because inventory-service "
+                + "could not be reached, so the status was left unchanged. Try again.");
+
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(response);
+    }
+
     private static String abbreviate(String value) {
         return value.length() <= 60 ? value : value.substring(0, 57) + "...";
     }
@@ -105,25 +160,5 @@ public class GlobalExceptionHandler {
             return "a valid number";
         }
         return "a valid " + type.getSimpleName();
-    }
-
-    /**
-     * A database constraint rejected the write -- a duplicate unique value or a
-     * broken reference. The service layer checks the known cases first and
-     * answers with a clear message; without this handler anything it missed
-     * reached the client as a bare 500.
-     *
-     * The message stays generic on purpose: the driver's text names tables,
-     * columns and constraints, which should not leave the service.
-     */
-    @ExceptionHandler(DataIntegrityViolationException.class)
-    public ResponseEntity<Map<String, Object>> handleDataIntegrityViolation(DataIntegrityViolationException ex) {
-        Map<String, Object> response = new HashMap<>();
-        response.put("timestamp", LocalDateTime.now());
-        response.put("status", HttpStatus.CONFLICT.value());
-        response.put("error", "Conflict");
-        response.put("message", "The request conflicts with existing data or a database constraint");
-
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
     }
 }
