@@ -132,12 +132,24 @@ public class DashboardReportService {
 
     private DashboardSummaryDTO.ProcurementStats buildProcurementStats() {
         List<ProcurementDTO> all = procurementClient.getAllProcurements();
-        double totalCost = all.stream()
+
+        // Money actually spent: orders that reached DELIVERED.
+        double deliveredCost = all.stream()
                 .filter(p -> "DELIVERED".equals(p.getStatus()) && p.getTotalCost() != null)
                 .mapToDouble(ProcurementDTO::getTotalCost)
                 .sum();
+
+        // Money committed: everything not cancelled, delivered or not.
+        // Reporting only the delivered figure under the name "totalCost"
+        // made a dashboard with two live orders read as zero spend.
+        double committedCost = all.stream()
+                .filter(p -> !"CANCELLED".equals(p.getStatus()) && p.getTotalCost() != null)
+                .mapToDouble(ProcurementDTO::getTotalCost)
+                .sum();
+
         long overdue = procurementClient.getOverdueOrders().size();
-        return new DashboardSummaryDTO.ProcurementStats((long) all.size(), totalCost, overdue);
+        return new DashboardSummaryDTO.ProcurementStats(
+                (long) all.size(), deliveredCost, committedCost, overdue);
     }
 
     private DashboardSummaryDTO.ProgrammeStats buildProgrammeStats() {
@@ -161,3 +173,4 @@ public class DashboardReportService {
         return new DashboardSummaryDTO.WastageStats(totalWasted, totalLoss, (long) all.size());
     }
 }
+

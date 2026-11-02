@@ -390,6 +390,7 @@ Builds reports by calling the other seven services. It has **no database of its 
 | Health & Monitoring | Spring Boot Actuator | Reports whether a service can actually serve requests |
 | Fault Tolerance | Resilience4j | Circuit breakers and retries around cross-service calls |
 | Database Migrations | Flyway | The schema is version-controlled SQL, not inferred by Hibernate |
+| API Documentation | springdoc-openapi | Swagger UI generated from the controllers, so it cannot go stale |
 
 ---
 
@@ -693,6 +694,9 @@ Name it something like "Docker PG 18" so you do not confuse it with your own ins
 | `Validate failed: Migration checksum mismatch` | An already-applied migration file was edited | Revert the edit and put the change in a new `V2__` file. Migrations are append-only |
 | `Unsupported Database: PostgreSQL` | Flyway 10+ keeps each engine in its own module | Add `org.flywaydb:flyway-database-postgresql` |
 | Containers marked unhealthy on a slow machine | Eleven JVMs starting at once; context init alone can take 48s | Raise `--start-period` in the Dockerfile. It only delays declaring failure, never success |
+| Swagger UI loads but a service's document fails to fetch | The browser is being asked for a cross-origin request | Make sure the document is fetched through the Gateway (`/docs/<service>/v3/api-docs`), not from the service's own port |
+| A service is missing from the Swagger UI dropdown | Its `/docs/...` route or its `springdoc.swagger-ui.urls[N]` entry is absent, or two routes share an index | `Select-String -Path api-gateway/src/main/resources/application.properties -Pattern "routes\[\d+\]\.id"` and check for duplicate indices |
+| springdoc added but no `/swagger-ui.html` | On Spring Boot 4 the 2.x springdoc line does not apply | Use springdoc **3.2.0** or later |
 
 ---
 
@@ -909,6 +913,25 @@ You should get back `201 Created` with the saved item, including a generated `id
 ---
 
 ## 9. API Reference
+
+### The Live Version
+
+The table below is written by hand and can drift. The generated documentation cannot:
+
+**http://localhost:8080/swagger-ui.html**
+
+One page, with a dropdown listing all eight APIs. For each endpoint it shows the request and response shapes, which fields are required, the allowed enum values, and the numeric ranges — all read from the controllers, the DTO records and the Bean Validation annotations at startup. Add a field to an entity and it appears there on the next restart.
+
+There is a **Try it out** button on every endpoint: fill in the form, press Execute, and the real request goes through the Gateway. No Postman needed for a quick check.
+
+Each service also serves its own:
+
+```
+http://localhost:8081/swagger-ui.html     one service's page
+http://localhost:8081/v3/api-docs         the raw OpenAPI JSON
+```
+
+The hand-written reference below remains because it is easier to read in a text file, and because it explains *why* endpoints exist rather than only what they accept.
 
 All requests go through the Gateway at `http://localhost:8080`.
 
@@ -1459,6 +1482,46 @@ The first two fail loudly at build time. The third fails **silently at runtime**
 
 Note also that since Flyway 10 each database engine lives in its own module, so `flyway-database-postgresql` is needed alongside the starter.
 
+### Documentation Generated From Code, Not Written Beside It
+
+**What was done:** every service carries `springdoc-openapi-starter-webmvc-ui` (the Gateway carries the WebFlux build) and an `OpenApiConfig` class giving the API a title, description and version.
+
+**Why:** the API Reference in this file is written by hand, and a hand-written API document is a second source of truth that slowly becomes a lie. springdoc reads the controllers, the DTO records and the Bean Validation annotations at startup, so the generated document cannot drift from the code.
+
+The validation work pays off twice here. `@Min(0) @Max(120)` on `age` appears in the schema as `minimum: 0, maximum: 120`. `@Enumerated(EnumType.STRING)` turns into a list of allowed values. `@NotNull` marks a field required. None of that was written for the documentation; it was already there to enforce the rules.
+
+**Version note:** springdoc **3.2.0** is the line that supports Spring Boot 4 — the 2.x line stops at Boot 3.5. The version is pinned explicitly because Spring Boot's parent manages Spring's own libraries, not third-party ones.
+
+### The Docs Are Routed Through the Gateway
+
+**What was done:** eight routes expose each service's `/v3/api-docs` under `/docs/<service>/`, and the Gateway's Swagger UI lists those paths.
+
+**Why:** the obvious approach is to point Swagger UI straight at `http://localhost:8081/v3/api-docs`. That fails. A page served from port 8080 fetching JSON from port 8081 is a cross-origin request, and springdoc sends no CORS headers for it. Routing through the Gateway keeps everything on one origin — and keeps working when the individual service ports are eventually closed to the host.
+
+Each document also declares the Gateway as its server, so **Try it out** sends requests to `localhost:8080` rather than to a service directly.
+
+**Where the docs live:** on each service's main port, not the management port. Health and metrics are for operators and stay internal; API documentation is part of the API surface and belongs with it. In production this would be disabled with `springdoc.swagger-ui.enabled=false` or placed behind authentication.
+
+### Name an Aggregate After What It Counts
+
+**What was done:** the dashboard's `procurements.totalCost` became two fields — `deliveredCost` and `committedCost`.
+
+**Why:** the original field summed only procurements with status `DELIVERED`. That is a reasonable rule — money spent, not money committed — but the name did not say so. A system holding two live orders worth 42,500 reported `total: 2, totalCost: 0`, which is accurate and reads exactly like a bug.
+
+This was found by testing, not by reading the code: the number looked wrong, and the only way to tell a correct surprising number from an incorrect one was to change a procurement to `DELIVERED` and watch the figure move.
+
+The lesson generalises. An aggregate that silently filters needs a name that admits it, or a reader will either file a false bug or, worse, trust the wrong number.
+
+### Degradation Has to Be Everywhere, Not Almost Everywhere
+
+**What was done:** `/api/reports/stock-alerts` now returns a `StockAlertReportDTO` with `ReportMetadata`, and catches `ServiceUnavailableException` around both of its client calls.
+
+**Why:** it was the one report that did neither. It returned a bare `List<StockAlertDTO>` and called `inventoryClient.getAllInventory()` with no try/catch — so with inventory-service down it threw, and the endpoint returned **500** while every other report returned 200 with the gap named.
+
+A bare `[]` was also ambiguous in a way this project is careful to avoid elsewhere: it could mean "no alerts" or "we never managed to look". `alerts` is now `null` when the data could not be fetched and `[]` when there genuinely are none, matching the null convention used throughout the reporting service.
+
+Worth noting how it was found. Every endpoint returned 200 in the happy path, including this one. The gap only appeared when a service was deliberately stopped — which is the argument for testing failure states rather than only success.
+
 ---
 
 ## 11. Project Structure
@@ -1559,6 +1622,7 @@ The `client` package replaces what `repository` does in other services. Instead 
 - Graceful shutdown on SIGTERM
 - Resilience4j circuit breakers and retries on all seven cross-service calls, cutting the dashboard from 9.83 s to 0.28 s when a service is down
 - Flyway migrations owning every schema, with Hibernate set to `validate` so it creates nothing and refuses to start on a mismatch
+- OpenAPI documentation generated from the code, aggregated into one Swagger UI at the Gateway covering all eight APIs
 
 **Not yet built:**
 - Authentication and authorisation (the API is currently open)

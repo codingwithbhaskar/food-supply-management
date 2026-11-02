@@ -60,9 +60,18 @@ public class ProcurementController {
         return ResponseEntity.ok(procurementService.getOverdueOrders());
     }
 
+    /**
+     * Two figures, each named for what it counts.
+     *
+     * This used to return a single "totalProcurementCost" that silently
+     * counted delivered orders only, so a system with real orders on the
+     * books could report a total of zero.
+     */
     @GetMapping("/total-cost")
     public ResponseEntity<Map<String, Object>> getTotalCost() {
-        return ResponseEntity.ok(Map.of("totalProcurementCost", procurementService.getTotalProcurementCost()));
+        return ResponseEntity.ok(Map.of(
+                "deliveredCost", procurementService.getDeliveredProcurementCost(),
+                "committedCost", procurementService.getCommittedProcurementCost()));
     }
 
     @GetMapping("/count/status/{status}")
@@ -102,3 +111,4 @@ public class ProcurementController {
         return ResponseEntity.noContent().build();
     }
 }
+

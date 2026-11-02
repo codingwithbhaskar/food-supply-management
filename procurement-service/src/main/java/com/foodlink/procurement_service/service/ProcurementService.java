@@ -54,8 +54,14 @@ public class ProcurementService {
         return procurementRepository.findOverdueOrders(LocalDate.now());
     }
 
-    public Double getTotalProcurementCost() {
-        return procurementRepository.getTotalProcurementCost();
+    /** Money actually spent: delivered orders only. */
+    public Double getDeliveredProcurementCost() {
+        return procurementRepository.getDeliveredProcurementCost();
+    }
+
+    /** Money committed: every order that has not been cancelled. */
+    public Double getCommittedProcurementCost() {
+        return procurementRepository.getCommittedProcurementCost();
     }
 
     public long countByStatus(ProcurementStatus status) {

@@ -36,9 +36,20 @@ public record DashboardSummaryDTO(
             Double totalQuantityDistributed
     ) {}
 
+    /**
+     * deliveredCost is money actually spent -- orders that reached
+     * DELIVERED. committedCost is every order not cancelled, delivered or
+     * not.
+     *
+     * This used to be a single field called totalCost that counted only
+     * delivered orders. A dashboard reading "total: 2, totalCost: 0" was
+     * accurate and still looked broken, because the name promised more than
+     * the figure delivered. Two fields, each named for what it counts.
+     */
     public record ProcurementStats(
             Long total,
-            Double totalCost,
+            Double deliveredCost,
+            Double committedCost,
             Long overdueCount
     ) {}
 

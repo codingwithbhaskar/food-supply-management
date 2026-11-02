@@ -35,9 +35,32 @@ public class DetailedReportService {
         this.qualityWastageClient = qualityWastageClient;
     }
 
-    public List<StockAlertDTO> getStockAlerts(int expiryWarningDays) {
-        List<InventoryDTO> inventory = inventoryClient.getAllInventory();
-        Map<Long, String> foodItemNames = fetchFoodItemNames();
+    public StockAlertReportDTO getStockAlerts(int expiryWarningDays) {
+        List<String> unavailable = new ArrayList<>();
+
+        // Previously both of these calls were unguarded, so a single
+        // unavailable service turned this endpoint into a 500 while every
+        // other report in this class degraded gracefully.
+        List<InventoryDTO> inventory = null;
+        try {
+            inventory = inventoryClient.getAllInventory();
+        } catch (ServiceUnavailableException ex) {
+            unavailable.add("inventory-service");
+        }
+
+        Map<Long, String> foodItemNames = Map.of();
+        try {
+            foodItemNames = fetchFoodItemNames();
+        } catch (ServiceUnavailableException ex) {
+            unavailable.add("food-item-service");
+        }
+
+        // Null, not an empty list. Without inventory we cannot tell
+        // "no alerts" from "could not look", and the caller must be able to.
+        if (inventory == null) {
+            return new StockAlertReportDTO(ReportMetadata.of(unavailable), null);
+        }
+
         LocalDate today = LocalDate.now();
 
         List<StockAlertDTO> alerts = new ArrayList<>();
@@ -67,7 +90,7 @@ public class DetailedReportService {
         }
 
         alerts.sort(Comparator.comparing(StockAlertDTO::severity).reversed());
-        return alerts;
+        return new StockAlertReportDTO(ReportMetadata.of(unavailable), alerts);
     }
 
     public WastageSummaryDTO getWastageSummary() {

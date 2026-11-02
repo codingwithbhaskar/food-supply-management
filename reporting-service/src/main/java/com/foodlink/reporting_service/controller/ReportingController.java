@@ -6,8 +6,6 @@ import com.foodlink.reporting_service.service.DetailedReportService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.List;
-
 @RestController
 @RequestMapping("/api/reports")
 public class ReportingController {
@@ -26,8 +24,13 @@ public class ReportingController {
         return ResponseEntity.ok(dashboardReportService.getDashboardSummary());
     }
 
+    /**
+     * Returns StockAlertReportDTO rather than a bare list, so the response
+     * carries metadata like every other report here. A bare [] could not
+     * say whether there were no alerts or no answer.
+     */
     @GetMapping("/stock-alerts")
-    public ResponseEntity<List<StockAlertDTO>> getStockAlerts(
+    public ResponseEntity<StockAlertReportDTO> getStockAlerts(
             @RequestParam(defaultValue = "30") int expiryWarningDays) {
         return ResponseEntity.ok(detailedReportService.getStockAlerts(expiryWarningDays));
     }

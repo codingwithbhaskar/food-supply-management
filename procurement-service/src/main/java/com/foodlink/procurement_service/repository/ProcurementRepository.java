@@ -21,8 +21,23 @@ public interface ProcurementRepository extends JpaRepository<Procurement, Long> 
 
     List<Procurement> findByOrderDateBetween(LocalDate startDate, LocalDate endDate);
 
+    /**
+     * Money actually spent: only orders that reached DELIVERED.
+     *
+     * Previously named getTotalProcurementCost(), which read as "the cost
+     * of all procurements" and caused a dashboard showing two orders worth
+     * 42,500 to report a total cost of 0 -- correct, but indistinguishable
+     * from a bug. The name now says what it counts.
+     */
     @Query("SELECT COALESCE(SUM(p.totalCost), 0) FROM Procurement p WHERE p.status = 'DELIVERED'")
-    Double getTotalProcurementCost();
+    Double getDeliveredProcurementCost();
+
+    /**
+     * Money on the hook: every order that has not been cancelled, whether
+     * delivered yet or not. This is the figure a budget holder cares about.
+     */
+    @Query("SELECT COALESCE(SUM(p.totalCost), 0) FROM Procurement p WHERE p.status <> 'CANCELLED'")
+    Double getCommittedProcurementCost();
 
     @Query("SELECT p FROM Procurement p WHERE p.status = 'ORDERED' AND p.expectedDeliveryDate < :today")
     List<Procurement> findOverdueOrders(@Param("today") LocalDate today);
