@@ -63,6 +63,11 @@ public class InventoryService {
 
     public Inventory updateInventory(Long id, Inventory updated) {
         return inventoryRepository.findById(id).map(existing -> {
+            // A quarantined batch is on a quality hold. This method recalculated
+            // status from quantity and expiry, and calculateStockStatus never
+            // returns QUARANTINED, so an unrelated edit silently released the hold.
+            boolean wasQuarantined = existing.getStatus() == StockStatus.QUARANTINED;
+
             existing.setFoodItemId(updated.getFoodItemId());
             existing.setBatchNumber(updated.getBatchNumber());
             existing.setQuantity(updated.getQuantity());
@@ -71,8 +76,16 @@ public class InventoryService {
             existing.setReceivedDate(updated.getReceivedDate());
             existing.setSupplierBatchRef(updated.getSupplierBatchRef());
             existing.setStorageLocation(updated.getStorageLocation());
+            // createInventory defaults these; this path left them null, so an
+            // update could leave a row in a state a create would never produce.
+            if (existing.getMinStockLevel() == null) {
+                existing.setMinStockLevel(0.0);
+            }
+            if (existing.getReceivedDate() == null) {
+                existing.setReceivedDate(LocalDate.now());
+            }
             existing.setLastUpdatedDate(LocalDate.now());
-            existing.setStatus(calculateStockStatus(existing));
+            existing.setStatus(wasQuarantined ? StockStatus.QUARANTINED : calculateStockStatus(existing));
             return inventoryRepository.save(existing);
         }).orElse(null);
     }
@@ -104,6 +117,12 @@ public class InventoryService {
 
     public Inventory releaseFromQuarantine(Long id) {
         return inventoryRepository.findById(id).map(existing -> {
+            // Releasing a batch that was never quarantined used to answer 200 and
+            // quietly recalculate its status, so a mistaken call looked successful.
+            if (existing.getStatus() != StockStatus.QUARANTINED) {
+                throw new IllegalArgumentException(
+                        "Batch " + id + " is not in quarantine (status: " + existing.getStatus() + ")");
+            }
             existing.setLastUpdatedDate(LocalDate.now());
             existing.setStatus(calculateStockStatus(existing));
             return inventoryRepository.save(existing);

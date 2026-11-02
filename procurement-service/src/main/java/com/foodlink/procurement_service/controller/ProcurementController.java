@@ -2,6 +2,7 @@ package com.foodlink.procurement_service.controller;
 
 import com.foodlink.procurement_service.entity.Procurement;
 import com.foodlink.procurement_service.entity.ProcurementStatus;
+import com.foodlink.procurement_service.exception.ResourceNotFoundException;
 import com.foodlink.procurement_service.service.ProcurementService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,6 +19,8 @@ import java.util.Map;
 @RequestMapping("/api/procurements")
 public class ProcurementController {
 
+    private static final String NOT_FOUND = "Procurement not found with id: ";
+
     @Autowired
     private ProcurementService procurementService;
 
@@ -30,7 +33,7 @@ public class ProcurementController {
     public ResponseEntity<Procurement> getProcurementById(@PathVariable Long id) {
         return procurementService.getProcurementById(id)
                 .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND + id));
     }
 
     @GetMapping("/status/{status}")
@@ -88,7 +91,7 @@ public class ProcurementController {
     public ResponseEntity<Procurement> updateProcurement(@PathVariable Long id, @Valid @RequestBody Procurement procurement) {
         Procurement updated = procurementService.updateProcurement(id, procurement);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }
@@ -100,7 +103,7 @@ public class ProcurementController {
             @RequestParam(required = false) String actor) {
         Procurement updated = procurementService.changeStatus(id, newStatus, actor);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }

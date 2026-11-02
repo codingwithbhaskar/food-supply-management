@@ -2,6 +2,7 @@ package com.foodlink.fooditemservice.service;
 
 import com.foodlink.fooditemservice.entity.FoodCategory;
 import com.foodlink.fooditemservice.entity.FoodItem;
+import com.foodlink.fooditemservice.exception.DuplicateResourceException;
 import com.foodlink.fooditemservice.repository.FoodItemRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -33,7 +34,7 @@ public class FoodItemService {
 
     public FoodItem createFoodItem(FoodItem foodItem) {
         if (foodItemRepository.existsByNameIgnoreCase(foodItem.getName())) {
-            throw new IllegalArgumentException("Food item already exists with name: " + foodItem.getName());
+            throw new DuplicateResourceException("Food item already exists with name: " + foodItem.getName());
         }
         if (foodItem.getIsActive() == null) {
             foodItem.setIsActive(true);
@@ -43,6 +44,13 @@ public class FoodItemService {
 
     public FoodItem updateFoodItem(Long id, FoodItem updatedItem) {
         return foodItemRepository.findById(id).map(existing -> {
+            // The name column is UNIQUE. Only createFoodItem checked for a clash,
+            // so renaming onto an existing name reached the database and came back
+            // as an unhandled constraint violation -- a 500 for a client mistake.
+            if (foodItemRepository.existsByNameIgnoreCaseAndIdNot(updatedItem.getName(), id)) {
+                throw new DuplicateResourceException(
+                        "Food item already exists with name: " + updatedItem.getName());
+            }
             existing.setName(updatedItem.getName());
             existing.setCategory(updatedItem.getCategory());
             existing.setUnitOfMeasure(updatedItem.getUnitOfMeasure());

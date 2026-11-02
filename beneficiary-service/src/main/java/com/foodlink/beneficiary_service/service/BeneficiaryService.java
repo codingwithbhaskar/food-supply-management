@@ -3,6 +3,7 @@ package com.foodlink.beneficiary_service.service;
 import com.foodlink.beneficiary_service.entity.Beneficiary;
 import com.foodlink.beneficiary_service.entity.BeneficiaryCategory;
 import com.foodlink.beneficiary_service.entity.EligibilityStatus;
+import com.foodlink.beneficiary_service.exception.DuplicateResourceException;
 import com.foodlink.beneficiary_service.repository.BeneficiaryRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -49,7 +50,7 @@ public class BeneficiaryService {
         if (beneficiary.getContactNumber() != null &&
                 beneficiaryRepository.existsByNameIgnoreCaseAndContactNumber(
                         beneficiary.getName(), beneficiary.getContactNumber())) {
-            throw new IllegalArgumentException(
+            throw new DuplicateResourceException(
                     "Beneficiary already registered with this name and contact number");
         }
 
@@ -72,6 +73,15 @@ public class BeneficiaryService {
 
     public Beneficiary updateBeneficiary(Long id, Beneficiary updated) {
         return beneficiaryRepository.findById(id).map(existing -> {
+            // createBeneficiary rejects a repeated name + contact number, but this
+            // path did not, so the same person could be duplicated through an update.
+            // There is no UNIQUE constraint behind it, so the duplicate was stored.
+            if (updated.getContactNumber() != null
+                    && beneficiaryRepository.existsByNameIgnoreCaseAndContactNumberAndIdNot(
+                            updated.getName(), updated.getContactNumber(), id)) {
+                throw new DuplicateResourceException(
+                        "Beneficiary already registered with this name and contact number");
+            }
             existing.setName(updated.getName());
             existing.setAge(updated.getAge());
             existing.setGender(updated.getGender());

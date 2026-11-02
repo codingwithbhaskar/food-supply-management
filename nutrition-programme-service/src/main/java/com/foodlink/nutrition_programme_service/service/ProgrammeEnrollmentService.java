@@ -1,6 +1,7 @@
 package com.foodlink.nutrition_programme_service.service;
 
 import com.foodlink.nutrition_programme_service.entity.EnrollmentStatus;
+import com.foodlink.nutrition_programme_service.exception.DuplicateResourceException;
 import com.foodlink.nutrition_programme_service.entity.NutritionProgramme;
 import com.foodlink.nutrition_programme_service.entity.ProgrammeEnrollment;
 import com.foodlink.nutrition_programme_service.entity.ProgrammeStatus;
@@ -71,9 +72,11 @@ public class ProgrammeEnrollmentService {
                     "Cannot enroll into a programme with status " + programme.getStatus());
         }
 
+        // (programme_id, beneficiary_id) is UNIQUE; a repeat is a conflict with
+        // existing data, so it answers 409 instead of the previous 400.
         if (programmeEnrollmentRepository.existsByProgrammeIdAndBeneficiaryId(
                 enrollment.getProgrammeId(), enrollment.getBeneficiaryId())) {
-            throw new IllegalArgumentException(
+            throw new DuplicateResourceException(
                     "Beneficiary " + enrollment.getBeneficiaryId()
                             + " is already enrolled in programme " + enrollment.getProgrammeId());
         }
@@ -107,6 +110,16 @@ public class ProgrammeEnrollmentService {
                 throw new IllegalArgumentException(
                         "Cannot modify an enrollment with status " + existing.getStatus());
             }
+            // This method only ever applied notes. Everything else in the body was
+            // dropped in silence, so a caller moving an enrollment to another
+            // programme got 200 and no change. Those fields are fixed after
+            // creation, so an attempt to change one is now an error.
+            rejectChange("programmeId", updated.getProgrammeId(), existing.getProgrammeId());
+            rejectChange("beneficiaryId", updated.getBeneficiaryId(), existing.getBeneficiaryId());
+            rejectChange("enrollmentDate", updated.getEnrollmentDate(), existing.getEnrollmentDate());
+            rejectChange("exitDate", updated.getExitDate(), existing.getExitDate());
+            rejectChange("status", updated.getStatus(), existing.getStatus());
+
             existing.setNotes(updated.getNotes());
             return programmeEnrollmentRepository.save(existing);
         }).orElse(null);
@@ -132,6 +145,24 @@ public class ProgrammeEnrollmentService {
 
             return programmeEnrollmentRepository.save(existing);
         }).orElse(null);
+    }
+
+    /**
+     * Fields this update does not apply are rejected rather than silently
+     * discarded. A client that sends the record back unchanged (the usual
+     * GET-then-PUT round trip) passes, because only an attempted change
+     * fails. Previously such a field was dropped without a word and the
+     * caller got 200 with the old value still stored.
+     */
+    private static void rejectChange(String field, Object incoming, Object current) {
+        if (incoming != null && !incoming.equals(current)) {
+            String hint = "status".equals(field)
+                    ? " Use PATCH /api/enrollments/{id}/status/{newStatus} to change it."
+                    : "";
+            throw new IllegalArgumentException(
+                    "Field '" + field + "' cannot be changed through this update"
+                            + " (current value: " + current + ")." + hint);
+        }
     }
 
     public void deleteEnrollment(Long id) {

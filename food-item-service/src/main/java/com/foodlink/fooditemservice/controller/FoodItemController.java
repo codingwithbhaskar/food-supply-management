@@ -2,6 +2,7 @@ package com.foodlink.fooditemservice.controller;
 
 import com.foodlink.fooditemservice.entity.FoodCategory;
 import com.foodlink.fooditemservice.entity.FoodItem;
+import com.foodlink.fooditemservice.exception.ResourceNotFoundException;
 import com.foodlink.fooditemservice.service.FoodItemService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,6 +15,8 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/food-items")
 public class FoodItemController {
+
+    private static final String NOT_FOUND = "Food item not found with id: ";
 
     @Autowired
     private FoodItemService foodItemService;
@@ -37,7 +40,7 @@ public class FoodItemController {
     public ResponseEntity<FoodItem> getFoodItemById(@PathVariable Long id) {
         return foodItemService.getFoodItemById(id)
                 .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND + id));
     }
 
     @PostMapping
@@ -50,7 +53,7 @@ public class FoodItemController {
     public ResponseEntity<FoodItem> updateFoodItem(@PathVariable Long id, @Valid @RequestBody FoodItem foodItem) {
         FoodItem updated = foodItemService.updateFoodItem(id, foodItem);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }
@@ -59,7 +62,7 @@ public class FoodItemController {
     public ResponseEntity<FoodItem> deactivateFoodItem(@PathVariable Long id) {
         FoodItem deactivated = foodItemService.deactivateFoodItem(id);
         if (deactivated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(deactivated);
     }
@@ -69,4 +72,4 @@ public class FoodItemController {
         foodItemService.deleteFoodItem(id);
         return ResponseEntity.noContent().build();
     }
-}
+}

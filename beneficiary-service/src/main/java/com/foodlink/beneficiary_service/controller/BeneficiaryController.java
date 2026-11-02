@@ -3,6 +3,7 @@ package com.foodlink.beneficiary_service.controller;
 import com.foodlink.beneficiary_service.entity.Beneficiary;
 import com.foodlink.beneficiary_service.entity.BeneficiaryCategory;
 import com.foodlink.beneficiary_service.entity.EligibilityStatus;
+import com.foodlink.beneficiary_service.exception.ResourceNotFoundException;
 import com.foodlink.beneficiary_service.service.BeneficiaryService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,6 +17,8 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/beneficiaries")
 public class BeneficiaryController {
+
+    private static final String NOT_FOUND = "Beneficiary not found with id: ";
 
     @Autowired
     private BeneficiaryService beneficiaryService;
@@ -55,7 +58,7 @@ public class BeneficiaryController {
     public ResponseEntity<Beneficiary> getBeneficiaryById(@PathVariable Long id) {
         return beneficiaryService.getBeneficiaryById(id)
                 .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND + id));
     }
 
     @PostMapping
@@ -68,7 +71,7 @@ public class BeneficiaryController {
     public ResponseEntity<Beneficiary> updateBeneficiary(@PathVariable Long id, @Valid @RequestBody Beneficiary beneficiary) {
         Beneficiary updated = beneficiaryService.updateBeneficiary(id, beneficiary);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }
@@ -77,7 +80,7 @@ public class BeneficiaryController {
     public ResponseEntity<Beneficiary> updateEligibility(@PathVariable Long id, @PathVariable EligibilityStatus status) {
         Beneficiary updated = beneficiaryService.updateEligibilityStatus(id, status);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }
@@ -86,7 +89,7 @@ public class BeneficiaryController {
     public ResponseEntity<Beneficiary> deactivateBeneficiary(@PathVariable Long id) {
         Beneficiary deactivated = beneficiaryService.deactivateBeneficiary(id);
         if (deactivated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(deactivated);
     }
@@ -96,4 +99,4 @@ public class BeneficiaryController {
         beneficiaryService.deleteBeneficiary(id);
         return ResponseEntity.noContent().build();
     }
-}
+}

@@ -67,6 +67,14 @@ public class QualityInspectionService {
                 throw new IllegalArgumentException(
                         "Cannot modify an inspection that already has a wastage record linked to it");
             }
+            // createInspection refuses a future inspection date; this path did not.
+            if (updated.getInspectionDate() != null
+                    && updated.getInspectionDate().isAfter(LocalDate.now())) {
+                throw new IllegalArgumentException("Inspection date cannot be in the future");
+            }
+            // The wastage flag is maintained by WastageRecordService.
+            rejectChange("wastageRecorded", updated.getWastageRecorded(), existing.getWastageRecorded());
+
             existing.setInventoryId(updated.getInventoryId());
             existing.setFoodItemId(updated.getFoodItemId());
             existing.setInspectionDate(updated.getInspectionDate());
@@ -83,6 +91,21 @@ public class QualityInspectionService {
             inspection.setWastageRecorded(true);
             qualityInspectionRepository.save(inspection);
         });
+    }
+
+    /**
+     * Fields this update does not apply are rejected rather than silently
+     * discarded. A client that sends the record back unchanged (the usual
+     * GET-then-PUT round trip) passes, because only an attempted change
+     * fails. Previously such a field was dropped without a word and the
+     * caller got 200 with the old value still stored.
+     */
+    private static void rejectChange(String field, Object incoming, Object current) {
+        if (incoming != null && !incoming.equals(current)) {
+            throw new IllegalArgumentException(
+                    "Field '" + field + "' cannot be changed through this update"
+                            + " (current value: " + current + ").");
+        }
     }
 
     public void deleteInspection(Long id) {

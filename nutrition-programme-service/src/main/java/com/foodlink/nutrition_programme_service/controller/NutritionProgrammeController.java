@@ -3,6 +3,7 @@ package com.foodlink.nutrition_programme_service.controller;
 import com.foodlink.nutrition_programme_service.entity.NutritionProgramme;
 import com.foodlink.nutrition_programme_service.entity.ProgrammeCategory;
 import com.foodlink.nutrition_programme_service.entity.ProgrammeStatus;
+import com.foodlink.nutrition_programme_service.exception.ResourceNotFoundException;
 import com.foodlink.nutrition_programme_service.service.NutritionProgrammeService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,6 +18,8 @@ import java.util.Map;
 @RequestMapping("/api/programmes")
 public class NutritionProgrammeController {
 
+    private static final String NOT_FOUND = "Programme not found with id: ";
+
     @Autowired
     private NutritionProgrammeService nutritionProgrammeService;
 
@@ -29,7 +32,7 @@ public class NutritionProgrammeController {
     public ResponseEntity<NutritionProgramme> getProgrammeById(@PathVariable Long id) {
         return nutritionProgrammeService.getProgrammeById(id)
                 .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND + id));
     }
 
     @GetMapping("/status/{status}")
@@ -56,7 +59,7 @@ public class NutritionProgrammeController {
     public ResponseEntity<NutritionProgramme> updateProgramme(@PathVariable Long id, @Valid @RequestBody NutritionProgramme programme) {
         NutritionProgramme updated = nutritionProgrammeService.updateProgramme(id, programme);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }
@@ -65,7 +68,7 @@ public class NutritionProgrammeController {
     public ResponseEntity<NutritionProgramme> changeStatus(@PathVariable Long id, @PathVariable ProgrammeStatus newStatus) {
         NutritionProgramme updated = nutritionProgrammeService.changeStatus(id, newStatus);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }
@@ -75,4 +78,4 @@ public class NutritionProgrammeController {
         nutritionProgrammeService.deleteProgramme(id);
         return ResponseEntity.noContent().build();
     }
-}
+}

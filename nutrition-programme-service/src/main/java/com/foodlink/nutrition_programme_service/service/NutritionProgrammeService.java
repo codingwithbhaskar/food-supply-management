@@ -1,6 +1,7 @@
 package com.foodlink.nutrition_programme_service.service;
 
 import com.foodlink.nutrition_programme_service.entity.NutritionProgramme;
+import com.foodlink.nutrition_programme_service.exception.DuplicateResourceException;
 import com.foodlink.nutrition_programme_service.entity.ProgrammeCategory;
 import com.foodlink.nutrition_programme_service.entity.ProgrammeStatus;
 import com.foodlink.nutrition_programme_service.repository.NutritionProgrammeRepository;
@@ -46,8 +47,11 @@ public class NutritionProgrammeService {
     }
 
     public NutritionProgramme createProgramme(NutritionProgramme programme) {
+        // A repeated name is a conflict with existing data, not a malformed
+        // request, so it answers 409 like the other services do. It used to
+        // throw IllegalArgumentException and come back as 400.
         if (nutritionProgrammeRepository.existsByProgrammeNameIgnoreCase(programme.getProgrammeName())) {
-            throw new IllegalArgumentException(
+            throw new DuplicateResourceException(
                     "Programme already exists with name: " + programme.getProgrammeName());
         }
         if (programme.getStatus() == null) {
@@ -70,6 +74,22 @@ public class NutritionProgrammeService {
                 throw new IllegalArgumentException(
                         "Cannot modify a programme with status " + existing.getStatus());
             }
+            rejectChange("status", updated.getStatus(), existing.getStatus());
+
+            // programme_name is UNIQUE and only createProgramme checked it, so a
+            // rename onto an existing name surfaced as an unhandled constraint
+            // violation (500). The two date rules below are enforced on create and
+            // were skipped here, letting an update store what a create would reject.
+            if (nutritionProgrammeRepository.existsByProgrammeNameIgnoreCaseAndIdNot(
+                    updated.getProgrammeName(), id)) {
+                throw new DuplicateResourceException(
+                        "Programme already exists with name: " + updated.getProgrammeName());
+            }
+            if (updated.getEndDate() != null
+                    && updated.getEndDate().isBefore(updated.getStartDate())) {
+                throw new IllegalArgumentException("End date cannot be before the start date");
+            }
+
             existing.setProgrammeName(updated.getProgrammeName());
             existing.setDescription(updated.getDescription());
             existing.setCategory(updated.getCategory());
@@ -99,6 +119,24 @@ public class NutritionProgrammeService {
             existing.setStatus(newStatus);
             return nutritionProgrammeRepository.save(existing);
         }).orElse(null);
+    }
+
+    /**
+     * Fields this update does not apply are rejected rather than silently
+     * discarded. A client that sends the record back unchanged (the usual
+     * GET-then-PUT round trip) passes, because only an attempted change
+     * fails. Previously such a field was dropped without a word and the
+     * caller got 200 with the old value still stored.
+     */
+    private static void rejectChange(String field, Object incoming, Object current) {
+        if (incoming != null && !incoming.equals(current)) {
+            String hint = "status".equals(field)
+                    ? " Use PATCH /api/programmes/{id}/status/{newStatus} to change it."
+                    : "";
+            throw new IllegalArgumentException(
+                    "Field '" + field + "' cannot be changed through this update"
+                            + " (current value: " + current + ")." + hint);
+        }
     }
 
     public void deleteProgramme(Long id) {

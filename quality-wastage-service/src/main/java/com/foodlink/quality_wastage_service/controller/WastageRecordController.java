@@ -2,6 +2,7 @@ package com.foodlink.quality_wastage_service.controller;
 
 import com.foodlink.quality_wastage_service.entity.WastageReason;
 import com.foodlink.quality_wastage_service.entity.WastageRecord;
+import com.foodlink.quality_wastage_service.exception.ResourceNotFoundException;
 import com.foodlink.quality_wastage_service.service.WastageRecordService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,6 +19,8 @@ import java.util.Map;
 @RequestMapping("/api/wastage-records")
 public class WastageRecordController {
 
+    private static final String NOT_FOUND = "Wastage record not found with id: ";
+
     @Autowired
     private WastageRecordService wastageRecordService;
 
@@ -30,7 +33,7 @@ public class WastageRecordController {
     public ResponseEntity<WastageRecord> getWastageRecordById(@PathVariable Long id) {
         return wastageRecordService.getWastageRecordById(id)
                 .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND + id));
     }
 
     @GetMapping("/reason/{reason}")
@@ -85,7 +88,7 @@ public class WastageRecordController {
     public ResponseEntity<WastageRecord> updateWastageRecord(@PathVariable Long id, @Valid @RequestBody WastageRecord wastageRecord) {
         WastageRecord updated = wastageRecordService.updateWastageRecord(id, wastageRecord);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }
@@ -95,4 +98,4 @@ public class WastageRecordController {
         wastageRecordService.deleteWastageRecord(id);
         return ResponseEntity.noContent().build();
     }
-}
+}

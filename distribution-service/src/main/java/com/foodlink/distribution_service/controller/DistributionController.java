@@ -2,6 +2,7 @@ package com.foodlink.distribution_service.controller;
 
 import com.foodlink.distribution_service.entity.Distribution;
 import com.foodlink.distribution_service.entity.DistributionStatus;
+import com.foodlink.distribution_service.exception.ResourceNotFoundException;
 import com.foodlink.distribution_service.service.DistributionService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,6 +19,8 @@ import java.util.Map;
 @RequestMapping("/api/distributions")
 public class DistributionController {
 
+    private static final String NOT_FOUND = "Distribution not found with id: ";
+
     @Autowired
     private DistributionService distributionService;
 
@@ -30,7 +33,7 @@ public class DistributionController {
     public ResponseEntity<Distribution> getDistributionById(@PathVariable Long id) {
         return distributionService.getDistributionById(id)
                 .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND + id));
     }
 
     @GetMapping("/beneficiary/{beneficiaryId}")
@@ -88,7 +91,7 @@ public class DistributionController {
     public ResponseEntity<Distribution> updateDistribution(@PathVariable Long id, @Valid @RequestBody Distribution distribution) {
         Distribution updated = distributionService.updateDistribution(id, distribution);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }
@@ -100,7 +103,7 @@ public class DistributionController {
             @RequestParam(required = false) String actor) {
         Distribution updated = distributionService.changeStatus(id, newStatus, actor);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }
@@ -110,4 +113,4 @@ public class DistributionController {
         distributionService.deleteDistribution(id);
         return ResponseEntity.noContent().build();
     }
-}
+}

@@ -2,6 +2,7 @@ package com.foodlink.quality_wastage_service.controller;
 
 import com.foodlink.quality_wastage_service.entity.InspectionResult;
 import com.foodlink.quality_wastage_service.entity.QualityInspection;
+import com.foodlink.quality_wastage_service.exception.ResourceNotFoundException;
 import com.foodlink.quality_wastage_service.service.QualityInspectionService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,6 +19,8 @@ import java.util.Map;
 @RequestMapping("/api/inspections")
 public class QualityInspectionController {
 
+    private static final String NOT_FOUND = "Inspection not found with id: ";
+
     @Autowired
     private QualityInspectionService qualityInspectionService;
 
@@ -30,7 +33,7 @@ public class QualityInspectionController {
     public ResponseEntity<QualityInspection> getInspectionById(@PathVariable Long id) {
         return qualityInspectionService.getInspectionById(id)
                 .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND + id));
     }
 
     @GetMapping("/result/{result}")
@@ -74,7 +77,7 @@ public class QualityInspectionController {
     public ResponseEntity<QualityInspection> updateInspection(@PathVariable Long id, @Valid @RequestBody QualityInspection inspection) {
         QualityInspection updated = qualityInspectionService.updateInspection(id, inspection);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }
@@ -84,4 +87,4 @@ public class QualityInspectionController {
         qualityInspectionService.deleteInspection(id);
         return ResponseEntity.noContent().build();
     }
-}
+}

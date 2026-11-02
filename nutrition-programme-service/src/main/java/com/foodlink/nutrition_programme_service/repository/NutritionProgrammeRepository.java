@@ -17,5 +17,8 @@ public interface NutritionProgrammeRepository extends JpaRepository<NutritionPro
 
     boolean existsByProgrammeNameIgnoreCase(String programmeName);
 
+    /** Same check as above but ignoring one row, so an update can keep its own name. */
+    boolean existsByProgrammeNameIgnoreCaseAndIdNot(String programmeName, Long id);
+
     long countByStatus(ProgrammeStatus status);
 }

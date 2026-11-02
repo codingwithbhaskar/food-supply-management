@@ -201,9 +201,25 @@ public class DetailedReportService {
             unavailable.add("quality-wastage-service");
         }
 
-        Map<Long, Double> stockByItem = sumByFoodItem(inventory, InventoryDTO::getFoodItemId, InventoryDTO::getQuantity);
-        Map<Long, Double> procuredByItem = sumByFoodItem(procurements, ProcurementDTO::getFoodItemId, ProcurementDTO::getQuantity);
-        Map<Long, Double> distributedByItem = sumByFoodItem(distributions, DistributionDTO::getFoodItemId, DistributionDTO::getQuantity);
+        // Count only what actually happened. Every row was summed regardless of
+        // status, so a cancelled order counted as procured, a failed delivery
+        // counted as distributed, and expired batches counted as available --
+        // which also made this report disagree with inventory-service's own
+        // /total-available endpoint and with the dashboard's delivered-only total.
+        // The percentages below divide by procured, so they were wrong too.
+        List<InventoryDTO> availableStock = inventory.stream()
+                .filter(i -> "AVAILABLE".equals(i.getStatus()))
+                .toList();
+        List<ProcurementDTO> deliveredProcurements = procurements.stream()
+                .filter(p -> "DELIVERED".equals(p.getStatus()))
+                .toList();
+        List<DistributionDTO> deliveredDistributions = distributions.stream()
+                .filter(d -> "DELIVERED".equals(d.getStatus()))
+                .toList();
+
+        Map<Long, Double> stockByItem = sumByFoodItem(availableStock, InventoryDTO::getFoodItemId, InventoryDTO::getQuantity);
+        Map<Long, Double> procuredByItem = sumByFoodItem(deliveredProcurements, ProcurementDTO::getFoodItemId, ProcurementDTO::getQuantity);
+        Map<Long, Double> distributedByItem = sumByFoodItem(deliveredDistributions, DistributionDTO::getFoodItemId, DistributionDTO::getQuantity);
         Map<Long, Double> wastedByItem = sumByFoodItem(wastage, WastageRecordDTO::getFoodItemId, WastageRecordDTO::getQuantityWasted);
 
         List<FoodItemReportDTO.FoodItemMetrics> metrics = new ArrayList<>();

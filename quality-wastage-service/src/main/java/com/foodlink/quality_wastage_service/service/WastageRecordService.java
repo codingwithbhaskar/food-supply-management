@@ -121,6 +121,27 @@ public class WastageRecordService {
 
     public WastageRecord updateWastageRecord(Long id, WastageRecord updated) {
         return wastageRecordRepository.findById(id).map(existing -> {
+            // The inspection a record belongs to, and the batch it came from, are
+            // fixed once recorded; this method dropped them in silence.
+            rejectChange("inspectionId", updated.getInspectionId(), existing.getInspectionId());
+            rejectChange("inventoryId", updated.getInventoryId(), existing.getInventoryId());
+            rejectChange("foodItemId", updated.getFoodItemId(), existing.getFoodItemId());
+            rejectChange("wastageDate", updated.getWastageDate(), existing.getWastageDate());
+
+            // createWastageRecord caps the quantity at what was inspected; this
+            // path did not, so an update could report more waste than existed.
+            QualityInspection inspection = qualityInspectionRepository
+                    .findById(existing.getInspectionId())
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "Inspection not found with ID: " + existing.getInspectionId()));
+            if (inspection.getQuantityInspected() != null
+                    && updated.getQuantityWasted() != null
+                    && updated.getQuantityWasted() > inspection.getQuantityInspected()) {
+                throw new IllegalArgumentException(
+                        "Quantity wasted (" + updated.getQuantityWasted()
+                                + ") cannot exceed quantity inspected (" + inspection.getQuantityInspected() + ")");
+            }
+
             existing.setQuantityWasted(updated.getQuantityWasted());
             existing.setEstimatedLossValue(updated.getEstimatedLossValue());
             existing.setReason(updated.getReason());
@@ -128,6 +149,21 @@ public class WastageRecordService {
             existing.setActionTakenBy(updated.getActionTakenBy());
             return wastageRecordRepository.save(existing);
         }).orElse(null);
+    }
+
+    /**
+     * Fields this update does not apply are rejected rather than silently
+     * discarded. A client that sends the record back unchanged (the usual
+     * GET-then-PUT round trip) passes, because only an attempted change
+     * fails. Previously such a field was dropped without a word and the
+     * caller got 200 with the old value still stored.
+     */
+    private static void rejectChange(String field, Object incoming, Object current) {
+        if (incoming != null && !incoming.equals(current)) {
+            throw new IllegalArgumentException(
+                    "Field '" + field + "' cannot be changed through this update"
+                            + " (current value: " + current + ").");
+        }
     }
 
     public void deleteWastageRecord(Long id) {

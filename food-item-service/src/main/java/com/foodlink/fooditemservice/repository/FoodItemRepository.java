@@ -15,4 +15,7 @@ public interface FoodItemRepository extends JpaRepository<FoodItem, Long> {
     List<FoodItem> findByCategory(FoodCategory category);
 
     boolean existsByNameIgnoreCase(String name);
+
+    /** Same check as above but ignoring one row, so an update can keep its own name. */
+    boolean existsByNameIgnoreCaseAndIdNot(String name, Long id);
 }

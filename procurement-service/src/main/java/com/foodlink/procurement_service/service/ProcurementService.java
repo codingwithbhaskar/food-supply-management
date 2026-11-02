@@ -93,6 +93,20 @@ public class ProcurementService {
                 throw new IllegalArgumentException(
                         "Cannot modify a procurement with status " + existing.getStatus());
             }
+            // Fields the status machine and the order record own were dropped
+            // in silence here.
+            rejectChange("status", updated.getStatus(), existing.getStatus());
+            rejectChange("orderDate", updated.getOrderDate(), existing.getOrderDate());
+            rejectChange("actualDeliveryDate", updated.getActualDeliveryDate(), existing.getActualDeliveryDate());
+
+            // createProcurement refuses a delivery date before the order date;
+            // this path did not, so an update could store that contradiction.
+            if (updated.getExpectedDeliveryDate() != null
+                    && existing.getOrderDate() != null
+                    && updated.getExpectedDeliveryDate().isBefore(existing.getOrderDate())) {
+                throw new IllegalArgumentException("Expected delivery date cannot be before the order date");
+            }
+
             existing.setFoodItemId(updated.getFoodItemId());
             existing.setSupplierName(updated.getSupplierName());
             existing.setSupplierContact(updated.getSupplierContact());
@@ -129,6 +143,24 @@ public class ProcurementService {
 
             return procurementRepository.save(existing);
         }).orElse(null);
+    }
+
+    /**
+     * Fields this update does not apply are rejected rather than silently
+     * discarded. A client that sends the record back unchanged (the usual
+     * GET-then-PUT round trip) passes, because only an attempted change
+     * fails. Previously such a field was dropped without a word and the
+     * caller got 200 with the old value still stored.
+     */
+    private static void rejectChange(String field, Object incoming, Object current) {
+        if (incoming != null && !incoming.equals(current)) {
+            String hint = "status".equals(field)
+                    ? " Use PATCH /api/procurements/{id}/status/{newStatus} to change it."
+                    : "";
+            throw new IllegalArgumentException(
+                    "Field '" + field + "' cannot be changed through this update"
+                            + " (current value: " + current + ")." + hint);
+        }
     }
 
     public void deleteProcurement(Long id) {

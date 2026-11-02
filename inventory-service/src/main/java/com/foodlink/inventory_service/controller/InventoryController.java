@@ -2,6 +2,7 @@ package com.foodlink.inventory_service.controller;
 
 import com.foodlink.inventory_service.entity.Inventory;
 import com.foodlink.inventory_service.entity.StockStatus;
+import com.foodlink.inventory_service.exception.ResourceNotFoundException;
 import com.foodlink.inventory_service.service.InventoryService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,6 +17,8 @@ import java.util.Map;
 @RequestMapping("/api/inventory")
 public class InventoryController {
 
+    private static final String NOT_FOUND = "Inventory record not found with id: ";
+
     @Autowired
     private InventoryService inventoryService;
 
@@ -28,7 +31,7 @@ public class InventoryController {
     public ResponseEntity<Inventory> getInventoryById(@PathVariable Long id) {
         return inventoryService.getInventoryById(id)
                 .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND + id));
     }
 
     @GetMapping("/status/{status}")
@@ -72,7 +75,7 @@ public class InventoryController {
     public ResponseEntity<Inventory> updateInventory(@PathVariable Long id, @Valid @RequestBody Inventory inventory) {
         Inventory updated = inventoryService.updateInventory(id, inventory);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(updated);
     }
@@ -81,7 +84,7 @@ public class InventoryController {
     public ResponseEntity<Inventory> adjustStock(@PathVariable Long id, @RequestParam Double adjustment) {
         Inventory adjusted = inventoryService.adjustStock(id, adjustment);
         if (adjusted == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(adjusted);
     }
@@ -90,7 +93,7 @@ public class InventoryController {
     public ResponseEntity<Inventory> quarantineStock(@PathVariable Long id) {
         Inventory quarantined = inventoryService.quarantineStock(id);
         if (quarantined == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(quarantined);
     }
@@ -99,7 +102,7 @@ public class InventoryController {
     public ResponseEntity<Inventory> releaseFromQuarantine(@PathVariable Long id) {
         Inventory released = inventoryService.releaseFromQuarantine(id);
         if (released == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException(NOT_FOUND + id);
         }
         return ResponseEntity.ok(released);
     }
@@ -109,4 +112,4 @@ public class InventoryController {
         inventoryService.deleteInventory(id);
         return ResponseEntity.noContent().build();
     }
-}
+}

@@ -21,5 +21,8 @@ public interface BeneficiaryRepository extends JpaRepository<Beneficiary, Long> 
 
     boolean existsByNameIgnoreCaseAndContactNumber(String name, String contactNumber);
 
+    /** Same check as above but ignoring one row, so an update can keep its own details. */
+    boolean existsByNameIgnoreCaseAndContactNumberAndIdNot(String name, String contactNumber, Long id);
+
     long countByEligibilityStatus(EligibilityStatus eligibilityStatus);
 }
